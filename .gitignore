@@ -1,0 +1,12 @@
+# Local database (contains API keys & personal study history)
+data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Python & OS
+__pycache__/
+*.pyc
+.DS_Store
+.env

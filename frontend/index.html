@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>日语精练台 · JP Study Studio</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">語</div>
+      <div>
+        <div class="brand-title">日语精练台</div>
+        <div class="brand-sub">翻译纠错 · 截图识图 · 生词本 · Anki 一键同步</div>
+      </div>
+    </div>
+
+    <nav class="nav" id="main-nav">
+      <button class="nav-btn active" data-page="practice">✏️ 练习台</button>
+      <button class="nav-btn" data-page="archive">
+        <span>📚 留档与收藏</span>
+        <span class="badge" id="nav-archive-count">0</span>
+      </button>
+      <button class="nav-btn" data-page="vocab">
+        <span>🔖 生词本</span>
+        <span class="badge" id="nav-vocab-count">0</span>
+      </button>
+      <button class="nav-btn" data-page="settings">⚙️ 设置</button>
+    </nav>
+
+    <div class="status-group">
+      <span class="pill" id="anki-pill" title="点击刷新 Anki 状态" style="cursor:pointer" onclick="refreshAnkiStatus(true)">
+        <span class="dot" id="anki-dot"></span>
+        <span id="anki-pill-text">检测 Anki…</span>
+      </span>
+      <span class="pill mono" id="model-pill">未配置模型</span>
+      <button class="btn btn-sm btn-ghost" id="theme-toggle" title="切换浅色/深色主题" onclick="toggleTheme()">🌙</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- ==================== PAGE 1: PRACTICE ==================== -->
+    <section id="page-practice" class="page-section stack">
+      <div class="row">
+        <div class="segmented">
+          <button class="seg-btn active" data-mode="manual">✍️ 手动翻译</button>
+          <button class="seg-btn" data-mode="screenshot">🖼️ 截图识别 (Cmd+V)</button>
+          <button class="seg-btn" data-mode="daily">🎯 AI 每日出题</button>
+        </div>
+        <span class="muted">💡 解析结果中，<strong>单击日文单词</strong>或<strong>鼠标划选短语</strong>即可查词并加入生词本</span>
+      </div>
+
+      <!-- Mode A & B share the 2-column workspace -->
+      <div id="workspace-split" class="grid-2">
+        <!-- Left column: Input + Anki Preview -->
+        <div class="stack">
+          <!-- Manual input card -->
+          <div id="input-manual" class="card stack">
+            <div class="row">
+              <h2>今日一句话 · 翻译练习</h2>
+              <span class="muted">提交后自动留档</span>
+            </div>
+            <div>
+              <label class="field-label" for="manual-stem">中文原文</label>
+              <textarea id="manual-stem" rows="3" placeholder="输入你想练习的中文句子…"></textarea>
+            </div>
+            <div>
+              <label class="field-label" for="manual-orig">你的日语译文</label>
+              <textarea id="manual-orig" rows="3" placeholder="写下你的日语翻译…"></textarea>
+            </div>
+            <div class="row">
+              <button class="btn btn-sm btn-ghost" onclick="clearManualInput()">清空</button>
+              <button id="btn-submit-manual" class="btn btn-primary" onclick="submitManual()">✨ AI 纠错并生成卡片</button>
+            </div>
+          </div>
+
+          <!-- Screenshot input card -->
+          <div id="input-screenshot" class="card stack hidden">
+            <div class="row">
+              <h2>截图识别 · 翻译纠错 / 语法题</h2>
+              <span class="muted">支持直接 Cmd+V 粘贴</span>
+            </div>
+            <div id="dropzone" class="dropzone" onclick="document.getElementById('file-input').click()">
+              <input id="file-input" type="file" accept="image/*" class="hidden" onchange="handleFileSelect(event)" />
+              <div id="dropzone-placeholder">
+                <div style="font-size:28px;margin-bottom:6px">📋</div>
+                <div style="font-weight:600">直接按 Cmd + V 粘贴截图，或点击/拖拽上传</div>
+                <div class="muted" style="margin-top:4px">自动识别“今日一句话”翻译纠错图或 JLPT 语法选择题</div>
+              </div>
+              <img id="screenshot-preview" class="hidden" alt="截图预览" />
+            </div>
+            <div>
+              <label class="field-label" for="screenshot-hint">补充说明（可选）</label>
+              <input id="screenshot-hint" type="text" placeholder="例如：重点讲一下这题里的助词区别" />
+            </div>
+            <div class="row">
+              <button class="btn btn-sm btn-ghost" onclick="clearScreenshot()">清除截图</button>
+              <button id="btn-submit-screenshot" class="btn btn-primary" onclick="submitScreenshot()">✨ 识别并解析</button>
+            </div>
+          </div>
+
+          <!-- Anki Card Preview & Editable Box -->
+          <div id="anki-preview-card" class="card stack hidden">
+            <div class="row">
+              <div class="row-start">
+                <h2>🎴 Anki 卡片预览</h2>
+                <span class="badge" id="preview-deck-badge">日语::语法</span>
+                <span class="badge" id="preview-type-badge">翻译纠错</span>
+              </div>
+              <span id="preview-dup-status" class="muted"></span>
+            </div>
+
+            <div>
+              <label class="field-label">修正译文 / 答案（可微调）</label>
+              <input id="edit-answer" type="text" />
+            </div>
+            <div>
+              <label class="field-label">日语口语化表达（留档与例句展示）</label>
+              <input id="edit-casual" type="text" />
+            </div>
+            <div>
+              <label class="field-label">解析（写入 Anki 背面）</label>
+              <textarea id="edit-explanation" rows="3"></textarea>
+            </div>
+            <div>
+              <label class="field-label">标签（逗号分隔）</label>
+              <input id="edit-tags" type="text" />
+            </div>
+
+            <div class="row">
+              <div class="row-start">
+                <button id="btn-fav-current" class="btn btn-sm" onclick="toggleCurrentFav()">☆ 收藏本句</button>
+                <button class="btn btn-sm" onclick="saveCurrentEdits()">保存微调</button>
+              </div>
+              <button id="btn-import-current" class="btn btn-primary" onclick="importCurrentToAnki()">确认导入 Anki</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right column: AI Result & Clickable Dictionary -->
+        <div class="card stack" id="result-panel">
+          <div id="result-empty" class="empty-state">
+            <div style="font-size:32px;margin-bottom:8px">📝</div>
+            <div>在左侧输入译文或粘贴截图，AI 解析结果会显示在这里。</div>
+            <div class="muted" style="margin-top:6px">还没配置 API Key？点右上角「⚙️ 设置」填入 Gemini 或 OpenAI 兼容接口即可开始。</div>
+          </div>
+
+          <div id="result-content" class="stack hidden">
+            <div class="row">
+              <h2>AI 纠错与解析</h2>
+              <span class="muted">单击词语 / 划选短语查词</span>
+            </div>
+
+            <!-- Standard + Casual Japanese -->
+            <div class="jp-box stack" style="gap:10px" id="lookup-scope">
+              <div>
+                <div class="row-start">
+                  <span class="line-label label-std">标准</span>
+                  <span class="muted">修正译文 / 答案</span>
+                </div>
+                <p id="res-answer-tokens" class="jp-sentence jp-serif"></p>
+              </div>
+              <div id="res-casual-wrap">
+                <div class="row-start">
+                  <span class="line-label label-casual">口语</span>
+                  <span class="muted">日常口语化表达</span>
+                </div>
+                <p id="res-casual-tokens" class="jp-sentence jp-serif"></p>
+              </div>
+
+              <!-- Dictionary Lookup Box -->
+              <div id="dict-box" class="dict-card hidden">
+                <div class="row">
+                  <div class="row-start">
+                    <strong id="dict-word" style="font-size:16px"></strong>
+                    <span id="dict-reading" class="muted"></span>
+                    <span id="dict-pos" class="badge"></span>
+                  </div>
+                  <button class="btn btn-sm btn-ghost" onclick="closeDict()">✕</button>
+                </div>
+                <div id="dict-loading" class="muted hidden" style="margin-top:6px">正在结合当前语境查词…</div>
+                <div id="dict-body" style="margin-top:6px">
+                  <div id="dict-meaning"></div>
+                  <div id="dict-context" class="muted" style="margin-top:4px"></div>
+                  <div class="row" style="justify-content:flex-end;margin-top:10px">
+                    <button id="btn-add-vocab" class="btn btn-sm btn-primary" onclick="addDictToVocab()">+ 加入生词本</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Options (for choice questions) -->
+            <div id="res-options-wrap" class="hidden">
+              <h3 style="margin-bottom:6px">题目选项</h3>
+              <div id="res-options" class="row-start"></div>
+            </div>
+
+            <!-- Corrections Table -->
+            <div id="res-corrections-wrap" class="hidden">
+              <h3 style="margin-bottom:6px">逐项改错</h3>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th style="width:26%">原译</th>
+                      <th style="width:28%">修改</th>
+                      <th>原因</th>
+                    </tr>
+                  </thead>
+                  <tbody id="res-corrections-body"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Explanation -->
+            <div>
+              <h3 style="margin-bottom:6px">详细解析</h3>
+              <div id="res-explanation" style="white-space:pre-line;font-size:13.5px"></div>
+            </div>
+
+            <!-- Grammar & Examples -->
+            <div class="grid-equal">
+              <div class="jp-box">
+                <h3 style="margin-bottom:6px">核心语法点</h3>
+                <ul id="res-grammar" style="margin:0;padding-left:18px;font-size:13px"></ul>
+              </div>
+              <div class="jp-box">
+                <h3 style="margin-bottom:6px">其他说法 / 例句</h3>
+                <ul id="res-examples" style="margin:0;padding-left:18px;font-size:13px" class="jp-serif"></ul>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Mode C: Daily AI Quiz -->
+      <div id="mode-daily-panel" class="card stack hidden">
+        <div class="row">
+          <div class="row-start">
+            <h2>🎯 AI 每日出题</h2>
+            <div class="segmented" id="daily-level-group">
+              <button class="seg-btn" data-level="N5">N5</button>
+              <button class="seg-btn" data-level="N4">N4</button>
+              <button class="seg-btn active" data-level="N3">N3</button>
+              <button class="seg-btn" data-level="N2">N2</button>
+              <button class="seg-btn" data-level="N1">N1</button>
+            </div>
+            <div class="segmented" id="daily-type-group">
+              <button class="seg-btn active" data-qtype="choice">语法选择题</button>
+              <button class="seg-btn" data-qtype="translation">今日翻译题</button>
+            </div>
+          </div>
+          <button id="btn-gen-daily" class="btn btn-primary" onclick="generateDailyQuiz()">🎲 生成一道题</button>
+        </div>
+
+        <div id="daily-empty" class="empty-state">
+          选择难度和题型，点击「🎲 生成一道题」，AI 会为你出一道新的练习题。
+        </div>
+
+        <div id="daily-choice-box" class="jp-box stack hidden">
+          <div class="row">
+            <span class="badge" id="daily-badge">JLPT N3 · 语法选择</span>
+            <span class="muted">点击选项即可判题</span>
+          </div>
+          <div id="daily-stem" class="jp-sentence jp-serif" style="font-size:18px"></div>
+          <div id="daily-options" class="quiz-grid"></div>
+          <div id="daily-feedback" class="card stack hidden" style="margin-top:6px">
+            <strong id="daily-result-title"></strong>
+            <div id="daily-explanation" style="white-space:pre-line;font-size:13.5px"></div>
+            <div id="daily-full-sentence" class="jp-serif" style="font-size:15px"></div>
+            <div class="row" style="justify-content:flex-end">
+              <button class="btn btn-sm" onclick="saveDailyChoice(true)">⭐ 留档并收藏</button>
+              <button class="btn btn-sm btn-primary" onclick="importDailyChoiceToAnki()">一键导入 Anki</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="daily-trans-box" class="jp-box stack hidden">
+          <span class="badge" id="daily-trans-badge">JLPT N3 · 今日翻译题</span>
+          <div id="daily-trans-stem" style="font-size:17px;font-weight:600"></div>
+          <div id="daily-trans-hint" class="muted"></div>
+          <div class="row" style="justify-content:flex-end">
+            <button class="btn btn-primary" onclick="sendDailyToManual()">去手动翻译台作答 →</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== PAGE 2: ARCHIVE & FAVORITES ==================== -->
+    <section id="page-archive" class="page-section stack hidden">
+      <div class="row">
+        <div class="segmented">
+          <button id="arch-tab-all" class="seg-btn active" onclick="setArchiveFilter(false)">全部留档</button>
+          <button id="arch-tab-fav" class="seg-btn" onclick="setArchiveFilter(true)">⭐ 仅看收藏</button>
+        </div>
+        <input id="archive-search" type="text" placeholder="搜索中文、标准译文、口语表达或语法点…" style="max-width:320px" oninput="loadExercises()" />
+      </div>
+      <div id="archive-list" class="stack"></div>
+    </section>
+
+    <!-- ==================== PAGE 3: VOCAB BOOK ==================== -->
+    <section id="page-vocab" class="page-section stack hidden">
+      <div class="row">
+        <div>
+          <h2>🔖 生词本</h2>
+          <div class="muted">点击或划选查词后收藏的单词，附带出处原句，可一键导入 Anki 生词牌组</div>
+        </div>
+        <div class="row-start">
+          <input id="vocab-search" type="text" placeholder="搜索生词或释义…" style="width:200px" oninput="loadVocab()" />
+          <button id="btn-batch-vocab" class="btn btn-primary" onclick="importAllVocab()">⬆️ 一键导入待同步生词</button>
+        </div>
+      </div>
+      <div id="vocab-list" class="grid-equal"></div>
+    </section>
+
+    <!-- ==================== PAGE 4: SETTINGS ==================== -->
+    <section id="page-settings" class="page-section grid-equal hidden">
+      <div class="card stack">
+        <h2>🤖 AI 模型配置</h2>
+        <div>
+          <label class="field-label" for="set-provider">接口类型</label>
+          <select id="set-provider" onchange="onProviderChange()">
+            <option value="gemini">Google Gemini（原生 API）</option>
+            <option value="openai">OpenAI 兼容接口（OpenAI / DeepSeek / 中转 / Ollama）</option>
+            <option value="claude">Anthropic Claude</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="set-apikey">API Key <span id="apikey-hint" class="muted"></span></label>
+          <input id="set-apikey" type="password" placeholder="粘贴新的 API Key（留空则保持已保存的 Key）" />
+        </div>
+        <div>
+          <label class="field-label" for="set-model">模型名称（可随时更换）</label>
+          <input id="set-model" type="text" class="mono" placeholder="例如 gemini-2.5-flash / gemini-2.5-pro / gpt-4o" />
+        </div>
+        <div>
+          <label class="field-label" for="set-baseurl">自定义 Base URL（可选，默认使用官方地址）</label>
+          <input id="set-baseurl" type="text" class="mono" placeholder="留空使用官方地址；用中转站时填写" />
+        </div>
+        <div class="row" style="justify-content:flex-end">
+          <button id="btn-test-ai" class="btn" onclick="testAI()">测试连接</button>
+          <button class="btn btn-primary" onclick="saveSettings()">保存设置</button>
+        </div>
+      </div>
+
+      <div class="card stack">
+        <div class="row">
+          <h2>🎴 AnkiConnect 配置</h2>
+          <span id="settings-anki-status" class="muted">检测中…</span>
+        </div>
+        <div>
+          <label class="field-label" for="set-anki-url">AnkiConnect 地址</label>
+          <input id="set-anki-url" type="text" class="mono" value="http://127.0.0.1:8765" />
+        </div>
+        <div class="grid-equal">
+          <div>
+            <label class="field-label" for="set-grammar-deck">语法 / 翻译牌组</label>
+            <input id="set-grammar-deck" type="text" value="日语::语法" />
+          </div>
+          <div>
+            <label class="field-label" for="set-vocab-deck">生词本牌组</label>
+            <input id="set-vocab-deck" type="text" value="日语::生词" />
+          </div>
+        </div>
+        <div class="jp-box muted" id="anki-detail-box">
+          本地 SQLite 数据库位于项目目录下 <code class="mono">data/jp_study.db</code>，所有留档、收藏与生词均保存在本机。
+        </div>
+        <div class="row" style="justify-content:flex-end">
+          <button class="btn" onclick="setupAnkiDecks()">初始化牌组与模板</button>
+          <button class="btn btn-primary" onclick="saveSettings()">保存设置</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
