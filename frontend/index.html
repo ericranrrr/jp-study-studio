@@ -332,7 +332,11 @@
         </div>
         <div>
           <label class="field-label" for="set-model">模型名称（可随时更换）</label>
-          <input id="set-model" type="text" class="mono" placeholder="例如 gemini-2.5-flash / gemini-2.5-pro / gpt-4o" />
+          <div class="row-start" style="flex-wrap:nowrap">
+            <input id="set-model" type="text" class="mono" placeholder="例如 deepseek-chat / gemini-2.5-flash" />
+            <button id="btn-fetch-models" class="btn btn-sm" style="white-space:nowrap" onclick="fetchAvailableModels()">拉取可用模型</button>
+          </div>
+          <div id="model-chips" class="row-start" style="margin-top:6px"></div>
         </div>
         <div>
           <label class="field-label" for="set-baseurl">自定义 Base URL（可选，默认使用官方地址）</label>

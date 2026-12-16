@@ -65,23 +65,31 @@ def call_ai(
     if not model:
         raise AIError("请先在「设置」页填写模型名称。")
 
-    if provider == "gemini":
-        host = base_url or "https://generativelanguage.googleapis.com"
+    if provider in ("gemini", "vertex"):
+        is_vertex = provider == "vertex" or api_key.startswith("AQ.")
         encoded_model = urllib.parse.quote(model, safe="")
-        encoded_key = urllib.parse.quote(api_key, safe="")
-        url = f"{host}/v1beta/models/{encoded_model}:generateContent?key={encoded_key}"
+        if is_vertex:
+            host = base_url or "https://aiplatform.googleapis.com"
+            url = f"{host}/v1/publishers/google/models/{encoded_model}:generateContent"
+        else:
+            host = base_url or "https://generativelanguage.googleapis.com"
+            url = f"{host}/v1beta/models/{encoded_model}:generateContent"
         parts: List[Dict[str, Any]] = [{"text": user_prompt}]
         if image_base64:
-            parts.append({"inline_data": {"mime_type": image_mime, "data": image_base64}})
+            parts.append({"inlineData": {"mimeType": image_mime, "data": image_base64}})
         gen_config: Dict[str, Any] = {"temperature": 0.4}
         if expect_json:
             gen_config["responseMimeType"] = "application/json"
         payload = {
-            "system_instruction": {"parts": [{"text": system_prompt}]},
+            "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": [{"role": "user", "parts": parts}],
             "generationConfig": gen_config,
         }
-        resp = _post_json(url, {"Content-Type": "application/json"}, payload)
+        headers = {
+            "Content-Type": "application/json",
+            "x-goog-api-key": api_key,
+        }
+        resp = _post_json(url, headers, payload)
         candidates = resp.get("candidates") or []
         if not candidates:
             raise AIError(f"Gemini 未返回结果：{json.dumps(resp, ensure_ascii=False)[:300]}")
@@ -169,6 +177,48 @@ def test_connection(settings: Dict[str, str]) -> Dict[str, Any]:
     )
     elapsed_ms = int((time.time() - start) * 1000)
     return {"ok": True, "elapsed_ms": elapsed_ms, "reply": result}
+
+
+def list_models(settings: Dict[str, str]) -> List[str]:
+    provider = (settings.get("provider") or "gemini").strip().lower()
+    api_key = (settings.get("api_key") or "").strip()
+    base_url = (settings.get("base_url") or "").strip().rstrip("/")
+    if not api_key:
+        raise AIError("请先填写 API Key。")
+    if provider == "openai":
+        host = base_url or "https://api.openai.com/v1"
+        url = f"{host}/models"
+        req = urllib.request.Request(
+            url,
+            headers={"Authorization": f"Bearer {api_key}"},
+            method="GET",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            err_body = exc.read().decode("utf-8", errors="replace")
+            raise AIError(f"获取模型列表失败 HTTP {exc.code}：{err_body[:300]}") from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise AIError(f"无法连接接口：{exc}") from exc
+        return sorted([m.get("id", "") for m in (payload.get("data") or []) if m.get("id")])
+    elif provider == "gemini":
+        if api_key.startswith("AQ."):
+            return ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"]
+        host = base_url or "https://generativelanguage.googleapis.com"
+        url = f"{host}/v1beta/models"
+        req = urllib.request.Request(url, headers={"x-goog-api-key": api_key}, method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+        except Exception as exc:
+            raise AIError(f"获取 Gemini 模型列表失败：{exc}") from exc
+        names = []
+        for m in payload.get("models") or []:
+            if "generateContent" in (m.get("supportedGenerationMethods") or []):
+                names.append(m.get("name", "").replace("models/", ""))
+        return sorted(n for n in names if n)
+    return ["claude-3-5-sonnet-latest", "claude-3-5-haiku-latest"]
 
 
 CORRECTION_SYSTEM = """你是专业的日语教学老师，擅长帮中文母语学习者批改日语翻译并制作 Anki 卡片。

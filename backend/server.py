@@ -134,6 +134,16 @@ class AppHandler(BaseHTTPRequestHandler):
                     merged["api_key"] = str(body["api_key"]).strip()
                 self._send_json(ai_client.test_connection(merged))
 
+            elif path == "/api/ai/models":
+                s = db.get_settings()
+                merged = dict(s)
+                for k in ("provider", "base_url"):
+                    if body.get(k) is not None:
+                        merged[k] = str(body[k]).strip()
+                if body.get("api_key"):
+                    merged["api_key"] = str(body["api_key"]).strip()
+                self._send_json({"models": ai_client.list_models(merged)})
+
             elif path == "/api/ai/correct":
                 stem = str(body.get("stem", "")).strip()
                 orig = str(body.get("original_translation", "")).strip()

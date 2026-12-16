@@ -167,6 +167,40 @@ async function saveSettings() {
   }
 }
 
+async function fetchAvailableModels() {
+  const btn = document.getElementById('btn-fetch-models');
+  btn.disabled = true;
+  btn.textContent = '拉取中…';
+  try {
+    const res = await api('/api/ai/models', {
+      method: 'POST',
+      body: JSON.stringify({
+        provider: document.getElementById('set-provider').value,
+        api_key: document.getElementById('set-apikey').value.trim(),
+        base_url: document.getElementById('set-baseurl').value.trim(),
+      }),
+    });
+    const models = res.models || [];
+    const chips = document.getElementById('model-chips');
+    if (!models.length) {
+      chips.innerHTML = '<span class="muted">未返回模型列表</span>';
+    } else {
+      chips.innerHTML = models
+        .map(
+          (m) =>
+            `<button type="button" class="btn btn-sm" onclick="document.getElementById('set-model').value='${escapeHtml(m)}'">${escapeHtml(m)}</button>`
+        )
+        .join('');
+      toast(`已获取 ${models.length} 个可用模型，点击即可填入`);
+    }
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '拉取可用模型';
+  }
+}
+
 async function testAI() {
   const btn = document.getElementById('btn-test-ai');
   btn.disabled = true;
