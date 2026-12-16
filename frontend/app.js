@@ -1,17 +1,17 @@
-// JP Study Studio frontend logic
+// JP Study Studio — Bear Three-Pane Frontend
 
 const state = {
-  page: 'practice',
-  mode: 'manual',
+  view: 'all', // 'all' | 'fav' | 'vocab' | 'daily' | 'settings'
+  exercises: [],
+  vocab: [],
+  selectedExerciseId: null,
+  selectedVocabId: null,
   settings: {},
-  ankiStatus: null,
-  currentExercise: null,
   screenshotDataUrl: '',
   dailyLevel: 'N3',
   dailyType: 'choice',
   currentDaily: null,
   savedDailyExerciseId: null,
-  archiveFavOnly: false,
   dictEntry: null,
   dictSentence: '',
 };
@@ -28,9 +28,7 @@ async function api(url, options = {}) {
     ...options,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data.error || `请求失败 (${res.status})`);
-  }
+  if (!res.ok) throw new Error(data.error || `请求失败 (${res.status})`);
   return data;
 }
 
@@ -38,7 +36,7 @@ let toastTimer = null;
 function toast(msg, isError = false) {
   const el = document.getElementById('toast');
   el.textContent = msg;
-  el.style.borderLeftColor = isError ? 'var(--danger)' : 'var(--primary)';
+  el.classList.toggle('err', isError);
   el.classList.remove('hidden');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.add('hidden'), 3200);
@@ -67,11 +65,17 @@ function tokenizeJapanese(text) {
   return out;
 }
 
+function showCanvas(name) {
+  ['composer', 'detail', 'vocab', 'daily', 'settings', 'empty'].forEach((k) => {
+    document.getElementById(`canvas-${k}`).classList.toggle('hidden', k !== name);
+  });
+}
+
 // ---- Theme ----
 function initTheme() {
   const saved = localStorage.getItem('jp-study-theme') || 'light';
   document.documentElement.setAttribute('data-theme', saved);
-  document.getElementById('theme-toggle').textContent = saved === 'dark' ? '☀️' : '🌙';
+  document.getElementById('theme-btn').textContent = saved === 'dark' ? '☀️' : '🌙';
 }
 
 function toggleTheme() {
@@ -79,194 +83,171 @@ function toggleTheme() {
   const next = cur === 'dark' ? 'light' : 'dark';
   document.documentElement.setAttribute('data-theme', next);
   localStorage.setItem('jp-study-theme', next);
-  document.getElementById('theme-toggle').textContent = next === 'dark' ? '☀️' : '🌙';
+  document.getElementById('theme-btn').textContent = next === 'dark' ? '☀️' : '🌙';
 }
 
-// ---- Navigation ----
-function switchPage(page) {
-  state.page = page;
-  document.querySelectorAll('.page-section').forEach((el) => el.classList.add('hidden'));
-  document.getElementById(`page-${page}`).classList.remove('hidden');
-  document.querySelectorAll('#main-nav .nav-btn').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.page === page);
+// ---- View Switching ----
+async function switchView(view) {
+  state.view = view;
+  document.querySelectorAll('.pane-nav .nav-item').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.view === view);
   });
-  if (page === 'archive') loadExercises();
-  if (page === 'vocab') loadVocab();
-  if (page === 'settings') loadSettings();
-}
 
-function switchMode(mode) {
-  state.mode = mode;
-  document.querySelectorAll('#page-practice .segmented .seg-btn[data-mode]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.mode === mode);
-  });
-  const split = document.getElementById('workspace-split');
-  const daily = document.getElementById('mode-daily-panel');
-  if (mode === 'daily') {
-    split.classList.add('hidden');
-    daily.classList.remove('hidden');
+  const paneList = document.getElementById('pane-list');
+  const btnNew = document.getElementById('btn-new-primary');
+  const btnBatch = document.getElementById('btn-batch-vocab');
+  const search = document.getElementById('list-search');
+
+  if (view === 'daily' || view === 'settings') {
+    paneList.classList.add('hidden');
+    showCanvas(view);
+    if (view === 'settings') loadSettings();
+    return;
+  }
+
+  paneList.classList.remove('hidden');
+  search.value = '';
+
+  if (view === 'vocab') {
+    btnNew.classList.add('hidden');
+    btnBatch.classList.remove('hidden');
+    search.placeholder = '搜索生词、假名或释义…';
+    await loadVocabList();
+    if (state.vocab.length) {
+      selectVocab(state.selectedVocabId || state.vocab[0].id);
+    } else {
+      showCanvas('empty');
+    }
   } else {
-    split.classList.remove('hidden');
-    daily.classList.add('hidden');
-    document.getElementById('input-manual').classList.toggle('hidden', mode !== 'manual');
-    document.getElementById('input-screenshot').classList.toggle('hidden', mode !== 'screenshot');
-  }
-}
-
-// ---- Settings & Anki Status ----
-async function loadSettings() {
-  try {
-    const s = await api('/api/settings');
-    state.settings = s;
-    document.getElementById('set-provider').value = s.provider || 'gemini';
-    document.getElementById('set-model').value = s.model || 'gemini-2.5-flash';
-    document.getElementById('set-baseurl').value = s.base_url || '';
-    document.getElementById('set-apikey').value = '';
-    document.getElementById('apikey-hint').textContent = s.has_api_key
-      ? `（已保存：${s.api_key_masked}）`
-      : '（尚未填写）';
-    document.getElementById('set-anki-url').value = s.anki_url || 'http://127.0.0.1:8765';
-    document.getElementById('set-grammar-deck').value = s.grammar_deck || '日语::语法';
-    document.getElementById('set-vocab-deck').value = s.vocab_deck || '日语::生词';
-    document.getElementById('model-pill').textContent = s.has_api_key ? s.model : '未配置 API';
-    document.getElementById('preview-deck-badge').textContent = s.grammar_deck || '日语::语法';
-  } catch (err) {
-    toast(err.message, true);
-  }
-}
-
-function onProviderChange() {
-  const provider = document.getElementById('set-provider').value;
-  const modelEl = document.getElementById('set-model');
-  if (provider === 'gemini' && !modelEl.value.includes('gemini')) {
-    modelEl.value = 'gemini-2.5-flash';
-  } else if (provider === 'openai' && modelEl.value.includes('gemini')) {
-    modelEl.value = 'gpt-4o-mini';
-  } else if (provider === 'claude' && !modelEl.value.includes('claude')) {
-    modelEl.value = 'claude-3-5-sonnet-latest';
-  }
-}
-
-async function saveSettings() {
-  try {
-    const payload = {
-      provider: document.getElementById('set-provider').value,
-      api_key: document.getElementById('set-apikey').value.trim(),
-      model: document.getElementById('set-model').value.trim(),
-      base_url: document.getElementById('set-baseurl').value.trim(),
-      anki_url: document.getElementById('set-anki-url').value.trim(),
-      grammar_deck: document.getElementById('set-grammar-deck').value.trim(),
-      vocab_deck: document.getElementById('set-vocab-deck').value.trim(),
-    };
-    await api('/api/settings', { method: 'PUT', body: JSON.stringify(payload) });
-    await loadSettings();
-    await refreshAnkiStatus(false);
-    toast('设置已保存');
-  } catch (err) {
-    toast(err.message, true);
-  }
-}
-
-async function fetchAvailableModels() {
-  const btn = document.getElementById('btn-fetch-models');
-  btn.disabled = true;
-  btn.textContent = '拉取中…';
-  try {
-    const res = await api('/api/ai/models', {
-      method: 'POST',
-      body: JSON.stringify({
-        provider: document.getElementById('set-provider').value,
-        api_key: document.getElementById('set-apikey').value.trim(),
-        base_url: document.getElementById('set-baseurl').value.trim(),
-      }),
-    });
-    const models = res.models || [];
-    const chips = document.getElementById('model-chips');
-    if (!models.length) {
-      chips.innerHTML = '<span class="muted">未返回模型列表</span>';
+    btnNew.classList.remove('hidden');
+    btnBatch.classList.add('hidden');
+    search.placeholder = '搜索句子、口语或语法…';
+    await loadExerciseList();
+    if (state.exercises.length) {
+      const target =
+        state.exercises.find((x) => x.id === state.selectedExerciseId) || state.exercises[0];
+      selectExercise(target.id);
     } else {
-      chips.innerHTML = models
-        .map(
-          (m) =>
-            `<button type="button" class="btn btn-sm" onclick="document.getElementById('set-model').value='${escapeHtml(m)}'">${escapeHtml(m)}</button>`
-        )
-        .join('');
-      toast(`已获取 ${models.length} 个可用模型，点击即可填入`);
+      openComposer('manual');
     }
-  } catch (err) {
-    toast(err.message, true);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = '拉取可用模型';
   }
 }
 
-async function testAI() {
-  const btn = document.getElementById('btn-test-ai');
-  btn.disabled = true;
-  btn.textContent = '测试中…';
-  try {
-    const res = await api('/api/ai/test', {
-      method: 'POST',
-      body: JSON.stringify({
-        provider: document.getElementById('set-provider').value,
-        api_key: document.getElementById('set-apikey').value.trim(),
-        model: document.getElementById('set-model').value.trim(),
-        base_url: document.getElementById('set-baseurl').value.trim(),
-      }),
-    });
-    toast(`AI 连接成功（耗时 ${res.elapsed_ms} ms）`);
-  } catch (err) {
-    toast(err.message, true);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = '测试连接';
-  }
+function onListSearch() {
+  if (state.view === 'vocab') loadVocabList();
+  else loadExerciseList();
 }
 
-async function refreshAnkiStatus(notify = false) {
+// ---- Middle List Rendering ----
+async function loadExerciseList() {
+  const q = document.getElementById('list-search').value.trim();
+  const params = new URLSearchParams();
+  if (state.view === 'fav') params.set('fav', '1');
+  if (q) params.set('q', q);
   try {
-    const st = await api('/api/anki/status');
-    state.ankiStatus = st;
-    const dot = document.getElementById('anki-dot');
-    const txt = document.getElementById('anki-pill-text');
-    const setSt = document.getElementById('settings-anki-status');
-    const detail = document.getElementById('anki-detail-box');
-    if (st.connected) {
-      dot.className = 'dot ok';
-      txt.textContent = 'Anki 已连接';
-      setSt.className = 'text-ok';
-      setSt.textContent = `● 已连接 (v${st.version})`;
-      detail.innerHTML = `
-        语法牌组「${escapeHtml(st.grammar_deck)}」：${st.grammar_deck_exists ? '✅ 已存在' : '⚠️ 未创建'}　|　
-        生词牌组「${escapeHtml(st.vocab_deck)}」：${st.vocab_deck_exists ? '✅ 已存在' : '⚠️ 未创建'}
-      `;
-      if (notify) toast('AnkiConnect 已连接');
-    } else {
-      dot.className = 'dot err';
-      txt.textContent = 'Anki 未连接';
-      setSt.className = 'text-err';
-      setSt.textContent = '● 未连接（请打开 Anki）';
-      if (notify) toast(st.error || '无法连接 AnkiConnect', true);
-    }
-  } catch (err) {
-    if (notify) toast(err.message, true);
-  }
-}
-
-async function setupAnkiDecks() {
-  try {
-    const res = await api('/api/anki/setup', { method: 'POST', body: '{}' });
-    await refreshAnkiStatus(false);
-    const created = [...(res.created_decks || []), ...(res.created_models || [])];
-    toast(created.length ? `已初始化：${created.join('、')}` : '牌组和模板均已就绪，无需重复创建');
+    const data = await api(`/api/exercises?${params.toString()}`);
+    state.exercises = data.items || [];
+    renderExerciseList();
   } catch (err) {
     toast(err.message, true);
   }
 }
 
-// ---- Manual Translation & Screenshot ----
-function clearManualInput() {
+function renderExerciseList() {
+  const el = document.getElementById('list-scroll');
+  if (!state.exercises.length) {
+    el.innerHTML = `<div class="empty-state" style="padding:36px 16px">${
+      state.view === 'fav' ? '还没有收藏的句子' : '暂无留档，点上方「+ 新练习」开始'
+    }</div>`;
+    return;
+  }
+  el.innerHTML = state.exercises
+    .map((ex) => {
+      const active = ex.id === state.selectedExerciseId ? 'active' : '';
+      return `
+      <div class="list-item ${active}" onclick="selectExercise(${ex.id})">
+        <div class="list-item-meta">
+          <span>${escapeHtml(ex.created_at.slice(5, 16))} · ${escapeHtml(ex.card_type)}</span>
+          <span>${ex.is_favorite ? '⭐' : ''}${ex.anki_note_id ? ' <span class="text-ok">✓</span>' : ''}</span>
+        </div>
+        <div class="list-item-title">${escapeHtml(ex.stem)}</div>
+        <div class="list-item-sub jp-serif">${escapeHtml(ex.answer)}</div>
+      </div>`;
+    })
+    .join('');
+}
+
+async function loadVocabList() {
+  const q = document.getElementById('list-search').value.trim();
+  const params = q ? `?q=${encodeURIComponent(q)}` : '';
+  try {
+    const data = await api(`/api/vocab${params}`);
+    state.vocab = data.items || [];
+    renderVocabList();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+function renderVocabList() {
+  const el = document.getElementById('list-scroll');
+  if (!state.vocab.length) {
+    el.innerHTML = `<div class="empty-state" style="padding:36px 16px">生词本为空，在右侧译文中点击词语即可加入</div>`;
+    return;
+  }
+  el.innerHTML = state.vocab
+    .map((v) => {
+      const active = v.id === state.selectedVocabId ? 'active' : '';
+      return `
+      <div class="list-item ${active}" onclick="selectVocab(${v.id})">
+        <div class="list-item-meta">
+          <span>${escapeHtml(v.reading || v.pos || '生词')}</span>
+          <span>${v.anki_note_id ? '<span class="text-ok">✓ Anki</span>' : '待同步'}</span>
+        </div>
+        <div class="list-item-title jp-serif" style="font-size:14.5px;font-weight:600">${escapeHtml(v.word)}</div>
+        <div class="list-item-sub">${escapeHtml(v.meaning)}</div>
+      </div>`;
+    })
+    .join('');
+}
+
+async function refreshCounts() {
+  try {
+    const [allEx, favEx, vo] = await Promise.all([
+      api('/api/exercises'),
+      api('/api/exercises?fav=1'),
+      api('/api/vocab'),
+    ]);
+    document.getElementById('count-all').textContent = (allEx.items || []).length;
+    document.getElementById('count-fav').textContent = (favEx.items || []).length;
+    document.getElementById('count-vocab').textContent = (vo.items || []).length;
+  } catch {
+    // ignore
+  }
+}
+
+// ---- Composer (New Practice) ----
+function openComposer(mode = 'manual') {
+  if (state.view === 'daily' || state.view === 'settings' || state.view === 'vocab') {
+    state.view = 'all';
+    document.querySelectorAll('.pane-nav .nav-item').forEach((b) =>
+      b.classList.toggle('active', b.dataset.view === 'all')
+    );
+    document.getElementById('pane-list').classList.remove('hidden');
+    document.getElementById('btn-new-primary').classList.remove('hidden');
+    document.getElementById('btn-batch-vocab').classList.add('hidden');
+    loadExerciseList();
+  }
+  state.selectedExerciseId = null;
+  renderExerciseList();
+  showCanvas('composer');
+  document.getElementById('comp-tab-manual').classList.toggle('active', mode === 'manual');
+  document.getElementById('comp-tab-ss').classList.toggle('active', mode === 'screenshot');
+  document.getElementById('comp-manual').classList.toggle('hidden', mode !== 'manual');
+  document.getElementById('comp-screenshot').classList.toggle('hidden', mode !== 'screenshot');
+}
+
+function clearManual() {
   document.getElementById('manual-stem').value = '';
   document.getElementById('manual-orig').value = '';
 }
@@ -275,25 +256,27 @@ async function submitManual() {
   const stem = document.getElementById('manual-stem').value.trim();
   const orig = document.getElementById('manual-orig').value.trim();
   if (!stem || !orig) {
-    toast('请先填写中文原文和你的日语译文', true);
+    toast('请填写中文原文和你的日语译文', true);
     return;
   }
   const btn = document.getElementById('btn-submit-manual');
   btn.disabled = true;
-  btn.textContent = 'AI 分析中…';
+  btn.textContent = 'AI 批改中…';
   try {
     const data = await api('/api/ai/correct', {
       method: 'POST',
       body: JSON.stringify({ stem, original_translation: orig }),
     });
-    renderExerciseResult(data.exercise);
-    refreshCounts();
-    toast('纠错完成，已自动留档');
+    clearManual();
+    await loadExerciseList();
+    await refreshCounts();
+    selectExercise(data.exercise.id);
+    toast('批改完成，已自动留档');
   } catch (err) {
     toast(err.message, true);
   } finally {
     btn.disabled = false;
-    btn.textContent = '✨ AI 纠错并生成卡片';
+    btn.textContent = '✨ AI 纠错并留档';
   }
 }
 
@@ -320,16 +303,16 @@ function readImageFile(file) {
   reader.readAsDataURL(file);
 }
 
-function handleFileSelect(event) {
-  readImageFile(event.target.files[0]);
+function handleFileSelect(e) {
+  readImageFile(e.target.files[0]);
 }
 
 async function submitScreenshot() {
   if (!state.screenshotDataUrl) {
-    toast('请先按 Cmd+V 粘贴或选择一张截图', true);
+    toast('请先粘贴或上传一张截图', true);
     return;
   }
-  const btn = document.getElementById('btn-submit-screenshot');
+  const btn = document.getElementById('btn-submit-ss');
   btn.disabled = true;
   btn.textContent = 'AI 识图解析中…';
   try {
@@ -340,8 +323,10 @@ async function submitScreenshot() {
         hint: document.getElementById('screenshot-hint').value.trim(),
       }),
     });
-    renderExerciseResult(data.exercise);
-    refreshCounts();
+    clearScreenshot();
+    await loadExerciseList();
+    await refreshCounts();
+    selectExercise(data.exercise.id);
     toast('截图解析完成，已自动留档');
   } catch (err) {
     toast(err.message, true);
@@ -351,107 +336,153 @@ async function submitScreenshot() {
   }
 }
 
-// ---- Render Result & Editable Anki Preview ----
-function renderExerciseResult(ex) {
-  state.currentExercise = ex;
+// ---- Exercise Detail Canvas ----
+function getSelectedExercise() {
+  return state.exercises.find((x) => x.id === state.selectedExerciseId) || null;
+}
+
+function selectExercise(id) {
+  state.selectedExerciseId = id;
+  renderExerciseList();
+  const ex = getSelectedExercise();
+  if (!ex) {
+    showCanvas('empty');
+    return;
+  }
   closeDict();
+  document.getElementById('edit-drawer').classList.add('hidden');
+  showCanvas('detail');
 
-  document.getElementById('result-empty').classList.add('hidden');
-  document.getElementById('result-content').classList.remove('hidden');
-  document.getElementById('anki-preview-card').classList.remove('hidden');
+  document.getElementById('det-type').textContent = ex.card_type || '翻译纠错';
+  document.getElementById('det-date').textContent = ex.created_at.slice(0, 16);
+  document.getElementById('det-stem').textContent = ex.stem || '';
 
-  document.getElementById('res-answer-tokens').innerHTML = tokenizeJapanese(ex.answer);
-  const casualWrap = document.getElementById('res-casual-wrap');
+  const origWrap = document.getElementById('det-orig-wrap');
+  if (ex.original_translation) {
+    origWrap.classList.remove('hidden');
+    document.getElementById('det-orig').textContent = ex.original_translation;
+  } else {
+    origWrap.classList.add('hidden');
+  }
+
+  document.getElementById('det-answer').innerHTML = tokenizeJapanese(ex.answer);
+
+  const casualWrap = document.getElementById('det-casual-wrap');
   if (ex.casual_jp) {
     casualWrap.classList.remove('hidden');
-    document.getElementById('res-casual-tokens').innerHTML = tokenizeJapanese(ex.casual_jp);
+    document.getElementById('det-casual').innerHTML = tokenizeJapanese(ex.casual_jp);
   } else {
     casualWrap.classList.add('hidden');
   }
 
   // Options
-  const optWrap = document.getElementById('res-options-wrap');
+  const optWrap = document.getElementById('det-options-wrap');
   if (ex.options && ex.options.length) {
     optWrap.classList.remove('hidden');
-    document.getElementById('res-options').innerHTML = ex.options
-      .map((o, i) => `<span class="tag">${String.fromCharCode(65 + i)}. ${escapeHtml(o)}</span>`)
+    document.getElementById('det-options').innerHTML = ex.options
+      .map((o, i) => `<span class="chip">${String.fromCharCode(65 + i)}. ${escapeHtml(o)}</span>`)
       .join('');
   } else {
     optWrap.classList.add('hidden');
   }
 
-  // Corrections table
-  const corrWrap = document.getElementById('res-corrections-wrap');
+  // Diff Corrections
+  const corrWrap = document.getElementById('det-corr-wrap');
   if (ex.corrections && ex.corrections.length) {
     corrWrap.classList.remove('hidden');
-    document.getElementById('res-corrections-body').innerHTML = ex.corrections
+    document.getElementById('det-corr-list').innerHTML = ex.corrections
       .map(
         (c) => `
-        <tr>
-          <td class="muted">${escapeHtml(c.original)}</td>
-          <td style="font-weight:600">${escapeHtml(c.revised)}</td>
-          <td>${escapeHtml(c.reason)}</td>
-        </tr>`
+        <div class="diff-row">
+          <div class="diff-pair">
+            <span class="diff-del jp-serif">${escapeHtml(c.original)}</span>
+            <span class="muted">→</span>
+            <span class="diff-add jp-serif">${escapeHtml(c.revised)}</span>
+          </div>
+          <div class="diff-reason">${escapeHtml(c.reason)}</div>
+        </div>`
       )
       .join('');
   } else {
     corrWrap.classList.add('hidden');
   }
 
-  document.getElementById('res-explanation').textContent = ex.explanation || '';
-  document.getElementById('res-grammar').innerHTML = (ex.grammar_points || [])
-    .map((g) => `<li>${escapeHtml(g)}</li>`)
-    .join('');
-  document.getElementById('res-examples').innerHTML = (ex.examples || [])
-    .map((e) => `<li>${tokenizeJapanese(e)}</li>`)
-    .join('');
+  document.getElementById('det-explanation').textContent = ex.explanation || '';
 
-  // Editable preview
-  document.getElementById('preview-type-badge').textContent = ex.card_type || '翻译纠错';
+  // Examples
+  const exWrap = document.getElementById('det-examples-wrap');
+  if (ex.examples && ex.examples.length) {
+    exWrap.classList.remove('hidden');
+    document.getElementById('det-examples').innerHTML = ex.examples
+      .map((e) => `<li>${tokenizeJapanese(e)}</li>`)
+      .join('');
+  } else {
+    exWrap.classList.add('hidden');
+  }
+
+  // Grammar points
+  const gWrap = document.getElementById('det-grammar-wrap');
+  if (ex.grammar_points && ex.grammar_points.length) {
+    gWrap.classList.remove('hidden');
+    document.getElementById('det-grammar').innerHTML = ex.grammar_points
+      .map((g) => `<span class="chip">${escapeHtml(g)}</span>`)
+      .join('');
+  } else {
+    gWrap.classList.add('hidden');
+  }
+
+  // Edit drawer fields
   document.getElementById('edit-answer').value = ex.answer || '';
   document.getElementById('edit-casual').value = ex.casual_jp || '';
   document.getElementById('edit-explanation').value = ex.explanation || '';
   document.getElementById('edit-tags').value = (ex.tags || []).join(', ');
-  document.getElementById('btn-fav-current').textContent = ex.is_favorite ? '⭐ 已收藏' : '☆ 收藏本句';
 
-  const impBtn = document.getElementById('btn-import-current');
+  document.getElementById('btn-det-fav').textContent = ex.is_favorite ? '⭐ 已收藏' : '☆ 收藏';
+  const ankiBtn = document.getElementById('btn-det-anki');
   if (ex.anki_note_id) {
-    impBtn.textContent = `✅ 已导入 (#${ex.anki_note_id})`;
-    impBtn.disabled = true;
+    ankiBtn.textContent = '✓ 已入 Anki';
+    ankiBtn.disabled = true;
   } else {
-    impBtn.textContent = '确认导入 Anki';
-    impBtn.disabled = false;
+    ankiBtn.textContent = '导入 Anki';
+    ankiBtn.disabled = false;
   }
-  checkCurrentDuplicate(ex);
+  checkDetailDuplicate(ex);
 }
 
-async function checkCurrentDuplicate(ex) {
-  const el = document.getElementById('preview-dup-status');
-  el.textContent = '检查重复…';
+async function checkDetailDuplicate(ex) {
+  const el = document.getElementById('det-dup');
+  if (ex.anki_note_id) {
+    el.className = 'text-ok';
+    el.textContent = `Note #${ex.anki_note_id}`;
+    return;
+  }
+  el.className = 'muted';
+  el.textContent = '';
   try {
     const res = await api('/api/anki/preview', { method: 'POST', body: JSON.stringify(ex) });
     if (res.duplicate_ids && res.duplicate_ids.length) {
       el.className = 'text-err';
-      el.textContent = `⚠️ Anki 已有重复卡 (#${res.duplicate_ids[0]})`;
-    } else {
-      el.className = 'text-ok';
-      el.textContent = '● 查重通过，可导入';
+      el.textContent = `⚠️ Anki 已有重复 (#${res.duplicate_ids[0]})`;
     }
   } catch {
-    el.className = 'muted';
-    el.textContent = 'Anki 未连接（可先留档）';
+    // Anki offline, stay quiet
   }
 }
 
-async function saveCurrentEdits() {
-  if (!state.currentExercise) return;
+function toggleEditDrawer() {
+  document.getElementById('edit-drawer').classList.toggle('hidden');
+}
+
+async function saveDetailEdits() {
+  const ex = getSelectedExercise();
+  if (!ex) return;
   const tags = document
     .getElementById('edit-tags')
     .value.split(/[,，]/)
     .map((s) => s.trim())
     .filter(Boolean);
   try {
-    const res = await api(`/api/exercises/${state.currentExercise.id}`, {
+    await api(`/api/exercises/${ex.id}`, {
       method: 'PATCH',
       body: JSON.stringify({
         answer: document.getElementById('edit-answer').value.trim(),
@@ -460,52 +491,73 @@ async function saveCurrentEdits() {
         tags,
       }),
     });
-    renderExerciseResult(res.exercise);
-    toast('微调已保存');
+    await loadExerciseList();
+    selectExercise(ex.id);
+    toast('修改已保存');
   } catch (err) {
     toast(err.message, true);
   }
 }
 
-async function toggleCurrentFav() {
-  if (!state.currentExercise) return;
+async function toggleDetailFav() {
+  const ex = getSelectedExercise();
+  if (!ex) return;
   try {
-    const next = !state.currentExercise.is_favorite;
-    const res = await api(`/api/exercises/${state.currentExercise.id}`, {
+    const next = !ex.is_favorite;
+    await api(`/api/exercises/${ex.id}`, {
       method: 'PATCH',
       body: JSON.stringify({ is_favorite: next }),
     });
-    state.currentExercise = res.exercise;
-    document.getElementById('btn-fav-current').textContent = next ? '⭐ 已收藏' : '☆ 收藏本句';
-    toast(next ? '已收藏到收藏夹' : '已取消收藏');
+    await loadExerciseList();
+    await refreshCounts();
+    if (state.view === 'fav' && !next) {
+      if (state.exercises.length) selectExercise(state.exercises[0].id);
+      else showCanvas('empty');
+    } else {
+      selectExercise(ex.id);
+    }
+    toast(next ? '已加入收藏夹' : '已取消收藏');
   } catch (err) {
     toast(err.message, true);
   }
 }
 
-async function importCurrentToAnki() {
-  if (!state.currentExercise) return;
-  await saveCurrentEdits();
-  const btn = document.getElementById('btn-import-current');
+async function importDetailToAnki() {
+  const ex = getSelectedExercise();
+  if (!ex) return;
+  const btn = document.getElementById('btn-det-anki');
   btn.disabled = true;
   btn.textContent = '导入中…';
   try {
-    const res = await api(`/api/anki/import-exercise/${state.currentExercise.id}`, {
-      method: 'POST',
-      body: '{}',
-    });
-    renderExerciseResult(res.exercise);
+    const res = await api(`/api/anki/import-exercise/${ex.id}`, { method: 'POST', body: '{}' });
+    await loadExerciseList();
+    selectExercise(ex.id);
     toast(`已导入 ${res.result.deck}（Note ID: ${res.result.note_id}）`);
   } catch (err) {
     toast(err.message, true);
     btn.disabled = false;
-    btn.textContent = '确认导入 Anki';
+    btn.textContent = '导入 Anki';
   }
 }
 
-// ---- Dictionary Lookup (Click token + Drag select) ----
+async function deleteDetail() {
+  const ex = getSelectedExercise();
+  if (!ex || !confirm('确定删除这条留档记录吗？（不会删除 Anki 中已导入的卡片）')) return;
+  try {
+    await api(`/api/exercises/${ex.id}`, { method: 'DELETE' });
+    await loadExerciseList();
+    await refreshCounts();
+    if (state.exercises.length) selectExercise(state.exercises[0].id);
+    else showCanvas('empty');
+    toast('已删除');
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+// ---- Dictionary Lookup ----
 function closeDict() {
-  document.getElementById('dict-box').classList.add('hidden');
+  document.getElementById('dict-card').classList.add('hidden');
   document.querySelectorAll('.word-token.active').forEach((t) => t.classList.remove('active'));
 }
 
@@ -515,11 +567,12 @@ async function triggerLookup(word, sentence) {
   state.dictEntry = null;
   state.dictSentence = sentence || '';
 
-  const box = document.getElementById('dict-box');
-  box.classList.remove('hidden');
+  const card = document.getElementById('dict-card');
+  card.classList.remove('hidden');
   document.getElementById('dict-word').textContent = clean;
   document.getElementById('dict-reading').textContent = '';
   document.getElementById('dict-pos').textContent = '';
+  document.getElementById('dict-loading').textContent = '正在结合当前句意查词…';
   document.getElementById('dict-loading').classList.remove('hidden');
   document.getElementById('dict-body').classList.add('hidden');
 
@@ -534,9 +587,9 @@ async function triggerLookup(word, sentence) {
     document.getElementById('dict-pos').textContent = res.pos || '';
     document.getElementById('dict-meaning').textContent = res.meaning || '';
     document.getElementById('dict-context').textContent = res.context_note || '';
-    const addBtn = document.getElementById('btn-add-vocab');
-    addBtn.disabled = false;
-    addBtn.textContent = '+ 加入生词本';
+    const btn = document.getElementById('btn-add-vocab');
+    btn.disabled = false;
+    btn.textContent = '+ 加入生词本';
     document.getElementById('dict-loading').classList.add('hidden');
     document.getElementById('dict-body').classList.remove('hidden');
   } catch (err) {
@@ -558,15 +611,92 @@ async function addDictToVocab() {
         meaning: state.dictEntry.meaning,
         context_note: state.dictEntry.context_note,
         source_sentence: state.dictSentence,
-        exercise_id: state.currentExercise ? state.currentExercise.id : null,
+        exercise_id: state.selectedExerciseId,
       }),
     });
     btn.textContent = '✓ 已加入生词本';
     refreshCounts();
-    toast(`已将「${state.dictEntry.word}」加入生词本`);
+    toast(`已将「${state.dictEntry.word}」收入生词本`);
   } catch (err) {
     toast(err.message, true);
     btn.disabled = false;
+  }
+}
+
+// ---- Vocab Detail ----
+function selectVocab(id) {
+  state.selectedVocabId = id;
+  renderVocabList();
+  const v = state.vocab.find((x) => x.id === id);
+  if (!v) {
+    showCanvas('empty');
+    return;
+  }
+  showCanvas('vocab');
+  document.getElementById('vdet-pos').textContent = v.pos || '生词';
+  document.getElementById('vdet-date').textContent = v.created_at.slice(0, 16);
+  document.getElementById('vdet-word').textContent = v.word;
+  document.getElementById('vdet-reading').textContent = v.reading || '';
+  document.getElementById('vdet-meaning').textContent = v.meaning || '';
+
+  document.getElementById('vdet-ctx-wrap').classList.toggle('hidden', !v.context_note);
+  document.getElementById('vdet-ctx').textContent = v.context_note || '';
+  document.getElementById('vdet-sent-wrap').classList.toggle('hidden', !v.source_sentence);
+  document.getElementById('vdet-sent').textContent = v.source_sentence || '';
+
+  const btn = document.getElementById('btn-vdet-anki');
+  if (v.anki_note_id) {
+    btn.textContent = '✓ 已入 Anki';
+    btn.disabled = true;
+  } else {
+    btn.textContent = `导入 ${state.settings.vocab_deck || '日语::生词'}`;
+    btn.disabled = false;
+  }
+}
+
+async function importVocabDetail() {
+  if (!state.selectedVocabId) return;
+  try {
+    const res = await api(`/api/anki/import-vocab/${state.selectedVocabId}`, {
+      method: 'POST',
+      body: '{}',
+    });
+    await loadVocabList();
+    selectVocab(state.selectedVocabId);
+    toast(`已导入 ${res.result.deck}（Note ID: ${res.result.note_id}）`);
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function importAllVocab() {
+  const btn = document.getElementById('btn-batch-vocab');
+  btn.disabled = true;
+  try {
+    const res = await api('/api/anki/import-vocab-batch', { method: 'POST', body: '{}' });
+    if (res.errors && res.errors.length) toast(res.errors[0], true);
+    else if (res.imported === 0 && res.skipped === 0) toast('所有生词都已同步到 Anki');
+    else toast(`批量导入完成：新增 ${res.imported} 个，跳过重复 ${res.skipped} 个`);
+    await loadVocabList();
+    if (state.selectedVocabId) selectVocab(state.selectedVocabId);
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function deleteVocabDetail() {
+  if (!state.selectedVocabId || !confirm('确定从生词本删除这个词吗？')) return;
+  try {
+    await api(`/api/vocab/${state.selectedVocabId}`, { method: 'DELETE' });
+    await loadVocabList();
+    await refreshCounts();
+    if (state.vocab.length) selectVocab(state.vocab[0].id);
+    else showCanvas('empty');
+    toast('已删除');
+  } catch (err) {
+    toast(err.message, true);
   }
 }
 
@@ -587,7 +717,7 @@ async function generateDailyQuiz() {
     if (state.dailyType === 'translation') {
       document.getElementById('daily-choice-box').classList.add('hidden');
       document.getElementById('daily-trans-box').classList.remove('hidden');
-      document.getElementById('daily-trans-badge').textContent = `JLPT ${state.dailyLevel} · 今日翻译题`;
+      document.getElementById('daily-trans-badge').textContent = `JLPT ${state.dailyLevel} · 今日翻译`;
       document.getElementById('daily-trans-stem').textContent = data.stem || '';
       document.getElementById('daily-trans-hint').textContent = data.hint ? `💡 提示：${data.hint}` : '';
     } else {
@@ -598,10 +728,8 @@ async function generateDailyQuiz() {
       document.getElementById('daily-feedback').classList.add('hidden');
       document.getElementById('daily-options').innerHTML = (data.options || [])
         .map(
-          (opt, idx) => `
-          <button class="quiz-opt" onclick="answerDailyChoice(${idx}, this)">
-            ${String.fromCharCode(65 + idx)}. ${escapeHtml(opt)}
-          </button>`
+          (opt, idx) =>
+            `<button class="quiz-opt" onclick="answerDailyChoice(${idx})">${String.fromCharCode(65 + idx)}. ${escapeHtml(opt)}</button>`
         )
         .join('');
     }
@@ -613,7 +741,7 @@ async function generateDailyQuiz() {
   }
 }
 
-function answerDailyChoice(idx, btnEl) {
+function answerDailyChoice(idx) {
   const q = state.currentDaily;
   if (!q) return;
   const correctIdx = Number(q.answer_index || 0);
@@ -622,12 +750,10 @@ function answerDailyChoice(idx, btnEl) {
     if (i === correctIdx) b.classList.add('correct');
     else if (i === idx) b.classList.add('wrong');
   });
-  const ok = idx === correctIdx;
-  document.getElementById('daily-result-title').textContent = ok
-    ? `✅ 回答正确！答案：${q.answer}`
-    : `❌ 答错了，正确答案是：${q.answer}`;
+  document.getElementById('daily-result-title').textContent =
+    idx === correctIdx ? `✅ 回答正确！答案：${q.answer}` : `❌ 答错了，正确答案：${q.answer}`;
   document.getElementById('daily-explanation').textContent = q.explanation || '';
-  document.getElementById('daily-full-sentence').textContent = q.casual_jp ? `完整句：${q.casual_jp}` : '';
+  document.getElementById('daily-full').textContent = q.casual_jp ? `完整句：${q.casual_jp}` : '';
   document.getElementById('daily-feedback').classList.remove('hidden');
 }
 
@@ -641,6 +767,7 @@ async function saveDailyChoice(isFav = false) {
         body: JSON.stringify({ is_favorite: true }),
       });
       toast('已加入收藏夹');
+      refreshCounts();
     }
     return state.savedDailyExerciseId;
   }
@@ -662,266 +789,185 @@ async function saveDailyChoice(isFav = false) {
   });
   state.savedDailyExerciseId = res.exercise.id;
   refreshCounts();
-  if (isFav) toast('已留档并加入收藏夹');
+  if (isFav) toast('已留档并收藏');
   return res.exercise.id;
 }
 
-async function importDailyChoiceToAnki() {
+async function importDailyToAnki() {
   try {
-    const exId = await saveDailyChoice(false);
-    if (!exId) return;
-    const res = await api(`/api/anki/import-exercise/${exId}`, { method: 'POST', body: '{}' });
+    const id = await saveDailyChoice(false);
+    if (!id) return;
+    const res = await api(`/api/anki/import-exercise/${id}`, { method: 'POST', body: '{}' });
     toast(`已导入 ${res.result.deck}（Note ID: ${res.result.note_id}）`);
   } catch (err) {
     toast(err.message, true);
   }
 }
 
-function sendDailyToManual() {
+function sendDailyToComposer() {
   if (!state.currentDaily) return;
+  openComposer('manual');
   document.getElementById('manual-stem').value = state.currentDaily.stem || '';
   document.getElementById('manual-orig').value = '';
-  switchMode('manual');
   document.getElementById('manual-orig').focus();
 }
 
-// ---- Archive & Favorites ----
-function setArchiveFilter(favOnly) {
-  state.archiveFavOnly = favOnly;
-  document.getElementById('arch-tab-all').classList.toggle('active', !favOnly);
-  document.getElementById('arch-tab-fav').classList.toggle('active', favOnly);
-  loadExercises();
-}
-
-async function loadExercises() {
-  const q = document.getElementById('archive-search').value.trim();
-  const params = new URLSearchParams();
-  if (state.archiveFavOnly) params.set('fav', '1');
-  if (q) params.set('q', q);
+// ---- Settings & Anki ----
+async function loadSettings() {
   try {
-    const data = await api(`/api/exercises?${params.toString()}`);
-    const list = data.items || [];
-    const container = document.getElementById('archive-list');
-    if (!list.length) {
-      container.innerHTML = `<div class="card empty-state">${
-        state.archiveFavOnly ? '还没有收藏的句子，去练习台点 ⭐ 收藏重点句子吧。' : '还没有练习记录，去「✏️ 练习台」完成今天的第一句吧！'
-      }</div>`;
-      return;
-    }
-    container.innerHTML = list
-      .map(
-        (ex) => `
-        <div class="card stack" style="gap:10px">
-          <div class="row">
-            <div class="row-start">
-              <span class="muted mono">${escapeHtml(ex.created_at.slice(0, 16))}</span>
-              <span class="badge">${escapeHtml(ex.card_type)}</span>
-              ${
-                ex.anki_note_id
-                  ? `<span class="text-ok">✓ 已入 Anki</span>`
-                  : `<button class="btn btn-sm" onclick="importArchiveItem(${ex.id})">导入 Anki</button>`
-              }
-            </div>
-            <div class="row-start">
-              <button class="btn btn-sm btn-ghost" onclick="openArchiveInPractice(${ex.id})">在练习台查看</button>
-              <button class="btn btn-sm btn-ghost" onclick="toggleArchiveFav(${ex.id}, ${!ex.is_favorite})" title="收藏/取消收藏">${
-          ex.is_favorite ? '⭐' : '☆'
-        }</button>
-              <button class="btn btn-sm btn-ghost" onclick="deleteArchiveItem(${ex.id})" title="删除">🗑️</button>
-            </div>
-          </div>
-
-          <div class="stack" style="gap:6px">
-            <div class="row-start" style="align-items:baseline;flex-wrap:nowrap">
-              <span class="line-label label-cn">中文</span>
-              <span class="muted" style="font-size:13.5px">${escapeHtml(ex.stem)}</span>
-            </div>
-            <div class="row-start" style="align-items:baseline;flex-wrap:nowrap">
-              <span class="line-label label-std">标准</span>
-              <span class="jp-serif" style="font-size:15.5px;font-weight:600">${escapeHtml(ex.answer)}</span>
-            </div>
-            ${
-              ex.casual_jp
-                ? `<div class="row-start" style="align-items:baseline;flex-wrap:nowrap">
-                    <span class="line-label label-casual">口语</span>
-                    <span class="jp-serif" style="font-size:15px">${escapeHtml(ex.casual_jp)}</span>
-                  </div>`
-                : ''
-            }
-          </div>
-
-          ${
-            ex.grammar_points && ex.grammar_points.length
-              ? `<div class="row-start">${ex.grammar_points
-                  .map((g) => `<span class="tag">${escapeHtml(g)}</span>`)
-                  .join('')}</div>`
-              : ''
-          }
-        </div>`
-      )
-      .join('');
-    window._archiveCache = list;
+    const s = await api('/api/settings');
+    state.settings = s;
+    document.getElementById('set-provider').value = s.provider || 'gemini';
+    document.getElementById('set-model').value = s.model || '';
+    document.getElementById('set-baseurl').value = s.base_url || '';
+    document.getElementById('set-apikey').value = '';
+    document.getElementById('apikey-hint').textContent = s.has_api_key
+      ? `（已保存：${s.api_key_masked}）`
+      : '（未填写）';
+    document.getElementById('set-anki-url').value = s.anki_url || 'http://127.0.0.1:8765';
+    document.getElementById('set-grammar-deck').value = s.grammar_deck || '日语::语法';
+    document.getElementById('set-vocab-deck').value = s.vocab_deck || '日语::生词';
+    document.getElementById('model-text').textContent = s.has_api_key ? s.model : '未配置模型';
   } catch (err) {
     toast(err.message, true);
   }
 }
 
-function openArchiveInPractice(id) {
-  const ex = (window._archiveCache || []).find((x) => x.id === id);
-  if (!ex) return;
-  switchPage('practice');
-  switchMode('manual');
-  document.getElementById('manual-stem').value = ex.stem || '';
-  document.getElementById('manual-orig').value = ex.original_translation || '';
-  renderExerciseResult(ex);
+function onProviderChange() {
+  const p = document.getElementById('set-provider').value;
+  const m = document.getElementById('set-model');
+  if (p === 'gemini' && !m.value.includes('gemini')) m.value = 'gemini-2.5-flash';
+  else if (p === 'claude' && !m.value.includes('claude')) m.value = 'claude-3-5-sonnet-latest';
 }
 
-async function toggleArchiveFav(id, next) {
+async function saveSettings() {
   try {
-    await api(`/api/exercises/${id}`, { method: 'PATCH', body: JSON.stringify({ is_favorite: next }) });
-    loadExercises();
+    await api('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({
+        provider: document.getElementById('set-provider').value,
+        api_key: document.getElementById('set-apikey').value.trim(),
+        model: document.getElementById('set-model').value.trim(),
+        base_url: document.getElementById('set-baseurl').value.trim(),
+        anki_url: document.getElementById('set-anki-url').value.trim(),
+        grammar_deck: document.getElementById('set-grammar-deck').value.trim(),
+        vocab_deck: document.getElementById('set-vocab-deck').value.trim(),
+      }),
+    });
+    await loadSettings();
+    await refreshAnkiStatus(false);
+    toast('设置已保存');
   } catch (err) {
     toast(err.message, true);
   }
 }
 
-async function importArchiveItem(id) {
-  try {
-    const res = await api(`/api/anki/import-exercise/${id}`, { method: 'POST', body: '{}' });
-    toast(`已导入 ${res.result.deck}（Note ID: ${res.result.note_id}）`);
-    loadExercises();
-  } catch (err) {
-    toast(err.message, true);
-  }
-}
-
-async function deleteArchiveItem(id) {
-  if (!confirm('确定删除这条留档记录吗？（不会删除已导入 Anki 的卡片）')) return;
-  try {
-    await api(`/api/exercises/${id}`, { method: 'DELETE' });
-    loadExercises();
-    refreshCounts();
-    toast('已删除');
-  } catch (err) {
-    toast(err.message, true);
-  }
-}
-
-// ---- Vocab Book ----
-async function loadVocab() {
-  const q = document.getElementById('vocab-search').value.trim();
-  const params = q ? `?q=${encodeURIComponent(q)}` : '';
-  try {
-    const data = await api(`/api/vocab${params}`);
-    const list = data.items || [];
-    const container = document.getElementById('vocab-list');
-    if (!list.length) {
-      container.innerHTML = `<div class="card empty-state" style="grid-column:1/-1">生词本还是空的。在练习台解析结果里点击或划选日文词语即可加入。</div>`;
-      return;
-    }
-    container.innerHTML = list
-      .map(
-        (v) => `
-        <div class="card stack" style="gap:8px">
-          <div class="row">
-            <div class="row-start">
-              <strong class="jp-serif" style="font-size:18px">${escapeHtml(v.word)}</strong>
-              <span class="muted">${escapeHtml(v.reading)}</span>
-              ${v.pos ? `<span class="badge">${escapeHtml(v.pos)}</span>` : ''}
-            </div>
-            <div class="row-start">
-              ${
-                v.anki_note_id
-                  ? `<span class="text-ok">✓ 已入 Anki</span>`
-                  : `<button class="btn btn-sm btn-primary" onclick="importVocabOne(${v.id})">导入 Anki</button>`
-              }
-              <button class="btn btn-sm btn-ghost" onclick="deleteVocabItem(${v.id})" title="删除">🗑️</button>
-            </div>
-          </div>
-          <div style="font-size:14px">${escapeHtml(v.meaning)}</div>
-          ${v.context_note ? `<div class="muted">${escapeHtml(v.context_note)}</div>` : ''}
-          ${
-            v.source_sentence
-              ? `<div class="jp-box jp-serif" style="font-size:13px;padding:8px 10px">例句：${escapeHtml(v.source_sentence)}</div>`
-              : ''
-          }
-        </div>`
-      )
-      .join('');
-  } catch (err) {
-    toast(err.message, true);
-  }
-}
-
-async function importVocabOne(id) {
-  try {
-    const res = await api(`/api/anki/import-vocab/${id}`, { method: 'POST', body: '{}' });
-    toast(`已导入生词牌组「${res.result.deck}」（Note ID: ${res.result.note_id}）`);
-    loadVocab();
-  } catch (err) {
-    toast(err.message, true);
-  }
-}
-
-async function importAllVocab() {
-  const btn = document.getElementById('btn-batch-vocab');
+async function fetchAvailableModels() {
+  const btn = document.getElementById('btn-fetch-models');
   btn.disabled = true;
+  btn.textContent = '拉取中…';
   try {
-    const res = await api('/api/anki/import-vocab-batch', { method: 'POST', body: '{}' });
-    if (res.errors && res.errors.length) {
-      toast(res.errors[0], true);
-    } else if (res.imported === 0 && res.skipped === 0) {
-      toast('所有生词都已经同步到 Anki 了');
-    } else {
-      toast(`批量导入完成：新增 ${res.imported} 个，已存在跳过 ${res.skipped} 个`);
-    }
-    loadVocab();
+    const res = await api('/api/ai/models', {
+      method: 'POST',
+      body: JSON.stringify({
+        provider: document.getElementById('set-provider').value,
+        api_key: document.getElementById('set-apikey').value.trim(),
+        base_url: document.getElementById('set-baseurl').value.trim(),
+      }),
+    });
+    const models = res.models || [];
+    const chips = document.getElementById('model-chips');
+    chips.innerHTML = models.length
+      ? models
+          .map(
+            (m) =>
+              `<button type="button" class="btn" onclick="document.getElementById('set-model').value='${escapeHtml(m)}'">${escapeHtml(m)}</button>`
+          )
+          .join('')
+      : '<span class="muted">未返回模型列表</span>';
+    if (models.length) toast(`已拉取 ${models.length} 个模型，点击填入`);
   } catch (err) {
     toast(err.message, true);
   } finally {
     btn.disabled = false;
+    btn.textContent = '拉取可用模型';
   }
 }
 
-async function deleteVocabItem(id) {
-  if (!confirm('确定从生词本删除这个词吗？')) return;
+async function testAI() {
+  const btn = document.getElementById('btn-test-ai');
+  btn.disabled = true;
+  btn.textContent = '测试中…';
   try {
-    await api(`/api/vocab/${id}`, { method: 'DELETE' });
-    loadVocab();
-    refreshCounts();
+    const res = await api('/api/ai/test', {
+      method: 'POST',
+      body: JSON.stringify({
+        provider: document.getElementById('set-provider').value,
+        api_key: document.getElementById('set-apikey').value.trim(),
+        model: document.getElementById('set-model').value.trim(),
+        base_url: document.getElementById('set-baseurl').value.trim(),
+      }),
+    });
+    toast(`AI 连接成功（${res.elapsed_ms} ms）`);
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '测试连接';
+  }
+}
+
+async function refreshAnkiStatus(notify = false) {
+  try {
+    const st = await api('/api/anki/status');
+    const dot = document.getElementById('anki-dot');
+    const txt = document.getElementById('anki-text');
+    const setSt = document.getElementById('settings-anki-status');
+    const detail = document.getElementById('anki-detail-box');
+    if (st.connected) {
+      dot.className = 'dot ok';
+      txt.textContent = 'Anki 已连接';
+      setSt.className = 'text-ok';
+      setSt.textContent = `● 已连接 (v${st.version})`;
+      detail.textContent = `语法牌组「${st.grammar_deck}」${st.grammar_deck_exists ? '✓' : '未建'} · 生词牌组「${st.vocab_deck}」${st.vocab_deck_exists ? '✓' : '未建'}`;
+      if (notify) toast('AnkiConnect 已连接');
+    } else {
+      dot.className = 'dot err';
+      txt.textContent = 'Anki 未连接';
+      setSt.className = 'text-err';
+      setSt.textContent = '● 未连接';
+      detail.textContent = st.error || '请打开 Anki 并启用 AnkiConnect';
+      if (notify) toast(st.error || '无法连接 Anki', true);
+    }
+  } catch (err) {
+    if (notify) toast(err.message, true);
+  }
+}
+
+async function setupAnkiDecks() {
+  try {
+    const res = await api('/api/anki/setup', { method: 'POST', body: '{}' });
+    await refreshAnkiStatus(false);
+    const created = [...(res.created_decks || []), ...(res.created_models || [])];
+    toast(created.length ? `已初始化：${created.join('、')}` : '牌组与模板均已就绪');
   } catch (err) {
     toast(err.message, true);
   }
 }
 
-async function refreshCounts() {
-  try {
-    const [ex, vo] = await Promise.all([api('/api/exercises'), api('/api/vocab')]);
-    document.getElementById('nav-archive-count').textContent = (ex.items || []).length;
-    document.getElementById('nav-vocab-count').textContent = (vo.items || []).length;
-  } catch {
-    // ignore
-  }
-}
-
-// ---- Event Wiring ----
-document.addEventListener('DOMContentLoaded', () => {
+// ---- Events & Init ----
+document.addEventListener('DOMContentLoaded', async () => {
   initTheme();
-  loadSettings();
+  await loadSettings();
   refreshAnkiStatus(false);
-  refreshCounts();
+  await refreshCounts();
+  await switchView('all');
 
-  document.querySelectorAll('#main-nav .nav-btn').forEach((btn) => {
-    btn.addEventListener('click', () => switchPage(btn.dataset.page));
-  });
-
-  document.querySelectorAll('#page-practice .seg-btn[data-mode]').forEach((btn) => {
-    btn.addEventListener('click', () => switchMode(btn.dataset.mode));
-  });
-
+  // Daily level & type switchers
   document.querySelectorAll('#daily-level-group .seg-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.dailyLevel = btn.dataset.level;
+      document.getElementById('nav-daily-level').textContent = state.dailyLevel;
       document.querySelectorAll('#daily-level-group .seg-btn').forEach((b) =>
         b.classList.toggle('active', b === btn)
       );
@@ -937,24 +983,24 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   });
 
-  // Click token lookup & drag-select phrase lookup inside result panel
-  const resultPanel = document.getElementById('result-panel');
-  resultPanel.addEventListener('click', (e) => {
+  // Click token + drag-select phrase lookup
+  const zone = document.getElementById('lookup-zone');
+  zone.addEventListener('click', (e) => {
     const token = e.target.closest('.word-token');
     if (!token) return;
     const sel = window.getSelection().toString().trim();
     if (sel.length >= 2 && sel !== token.dataset.word) return;
     document.querySelectorAll('.word-token.active').forEach((t) => t.classList.remove('active'));
     token.classList.add('active');
-    const sentence = token.closest('p, li')?.textContent?.trim() || state.currentExercise?.answer || '';
+    const sentence = token.closest('p, li')?.textContent?.trim() || getSelectedExercise()?.answer || '';
     triggerLookup(token.dataset.word, sentence);
   });
 
-  resultPanel.addEventListener('mouseup', (e) => {
-    if (e.target.closest('#dict-box')) return;
+  zone.addEventListener('mouseup', (e) => {
+    if (e.target.closest('#dict-card')) return;
     const sel = window.getSelection().toString().trim();
     if (sel.length >= 2 && /[\u3040-\u30ff\u4e00-\u9faf]/.test(sel)) {
-      const sentence = e.target.closest('p, li')?.textContent?.trim() || state.currentExercise?.answer || '';
+      const sentence = e.target.closest('p, li')?.textContent?.trim() || getSelectedExercise()?.answer || '';
       triggerLookup(sel, sentence);
     }
   });
@@ -964,16 +1010,15 @@ document.addEventListener('DOMContentLoaded', () => {
     const items = e.clipboardData?.items || [];
     for (const item of items) {
       if (item.type.startsWith('image/')) {
-        if (state.page !== 'practice') switchPage('practice');
-        if (state.mode !== 'screenshot') switchMode('screenshot');
+        openComposer('screenshot');
         readImageFile(item.getAsFile());
-        toast('已粘贴截图，点击「识别并解析」开始分析');
+        toast('已粘贴截图，点击「✨ 识别并解析」');
         break;
       }
     }
   });
 
-  // Drag & drop on screenshot zone
+  // Drag & drop
   const dz = document.getElementById('dropzone');
   dz.addEventListener('dragover', (e) => {
     e.preventDefault();
