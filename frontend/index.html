@@ -38,19 +38,44 @@
             <span class="nav-item-left"><span>🎯</span><span>AI 每日出题</span></span>
             <span class="nav-count" id="nav-daily-level">N3</span>
           </button>
+          <button class="nav-item" data-view="stats" onclick="switchView('stats')">
+            <span class="nav-item-left"><span>📈</span><span>评分趋势</span></span>
+          </button>
           <button class="nav-item" data-view="settings" onclick="switchView('settings')">
             <span class="nav-item-left"><span>⚙️</span><span>设置</span></span>
           </button>
         </div>
       </div>
 
-      <div class="nav-footer">
-        <div class="status-row" onclick="refreshAnkiStatus(true)" title="点击检测 AnkiConnect">
+      <div>
+        <!-- Mini Score Trend Card in Sidebar Whitespace -->
+        <div class="score-widget" id="sidebar-score-widget" onclick="switchView('stats')" title="点击查看完整评分趋势折线图">
+          <div class="score-widget-head">
+            <span>评分趋势</span>
+            <span>详情 →</span>
+          </div>
+          <div class="score-widget-nums">
+            <div>
+              <div class="score-num-label">今日</div>
+              <div class="score-num-val primary" id="mini-today-score">--</div>
+            </div>
+            <div>
+              <div class="score-num-label">总评</div>
+              <div class="score-num-val" id="mini-overall-score">--</div>
+            </div>
+          </div>
+          <div class="sparkline-wrap" id="mini-sparkline"></div>
+        </div>
+
+        <div class="nav-footer">
+        <div class="status-row" onclick="refreshAnkiStatus(true)" title="点击手动重新连接 Anki">
           <span><span class="dot" id="anki-dot"></span><span id="anki-text">检测 Anki…</span></span>
+          <button id="btn-anki-reconnect" class="btn" style="padding:2px 7px;font-size:11px" onclick="event.stopPropagation(); refreshAnkiStatus(true)">重连</button>
         </div>
         <div class="status-row" onclick="switchView('settings')" title="点击切换模型">
           <span class="mono" id="model-text" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:130px">未配置模型</span>
           <button class="btn btn-ghost" style="padding:2px 5px" id="theme-btn" onclick="event.stopPropagation(); toggleTheme()" title="切换浅色/深色">🌙</button>
+        </div>
         </div>
       </div>
     </aside>
@@ -122,6 +147,7 @@
           <div class="canvas-toolbar">
             <div class="row-start">
               <span class="badge-soft" id="det-type">翻译纠错</span>
+              <span class="score-pill hidden" id="det-score"></span>
               <span class="muted mono" id="det-date"></span>
               <span id="det-dup" class="muted"></span>
             </div>
@@ -151,9 +177,15 @@
               <label class="composer-label">解析（写入 Anki 背面）</label>
               <textarea id="edit-explanation" rows="3"></textarea>
             </div>
-            <div>
-              <label class="composer-label">标签（逗号分隔）</label>
-              <input id="edit-tags" type="text" />
+            <div style="display:grid;grid-template-columns:2fr 1fr;gap:12px">
+              <div>
+                <label class="composer-label">标签（逗号分隔）</label>
+                <input id="edit-tags" type="text" />
+              </div>
+              <div>
+                <label class="composer-label">评分（0–100）</label>
+                <input id="edit-score" type="text" placeholder="如 84" />
+              </div>
             </div>
             <div class="row" style="justify-content:flex-end">
               <button class="btn btn-primary" onclick="saveDetailEdits()">保存修改</button>
@@ -309,6 +341,61 @@
             <div id="daily-trans-hint" class="muted"></div>
             <div class="row" style="justify-content:flex-end">
               <button class="btn btn-primary" onclick="sendDailyToComposer()">去翻译台作答 →</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- VIEW D2: SCORE STATS & TREND CHART -->
+        <div id="canvas-stats" class="hidden stack">
+          <div class="canvas-toolbar">
+            <strong style="font-size:16px">📈 翻译评分趋势</strong>
+            <div class="segmented" id="stats-range-group">
+              <button class="seg-btn active" data-days="7" onclick="setStatsRange(7)">近 7 天</button>
+              <button class="seg-btn" data-days="30" onclick="setStatsRange(30)">近 30 天</button>
+              <button class="seg-btn" data-days="0" onclick="setStatsRange(0)">全部</button>
+            </div>
+          </div>
+
+          <div class="stats-grid">
+            <div class="stat-tile">
+              <div class="stat-tile-label">今日评分（即时）</div>
+              <div class="stat-tile-val" style="color:var(--primary)" id="stat-today">--</div>
+              <div class="stat-tile-sub" id="stat-today-sub">今日尚未评分</div>
+            </div>
+            <div class="stat-tile">
+              <div class="stat-tile-label">总体评分（历史均分）</div>
+              <div class="stat-tile-val" id="stat-overall">--</div>
+              <div class="stat-tile-sub" id="stat-overall-sub">累计 0 题</div>
+            </div>
+            <div class="stat-tile">
+              <div class="stat-tile-label">历史最高分</div>
+              <div class="stat-tile-val" style="color:var(--success)" id="stat-best">--</div>
+              <div class="stat-tile-sub">满分 100</div>
+            </div>
+            <div class="stat-tile">
+              <div class="stat-tile-label">累计练习天数</div>
+              <div class="stat-tile-val" id="stat-days">0</div>
+              <div class="stat-tile-sub">坚持就是进步</div>
+            </div>
+          </div>
+
+          <div class="soft-panel stack">
+            <div class="row">
+              <strong style="font-size:13.5px">每日评分 vs 历史均分走势</strong>
+              <div class="row-start muted" style="gap:14px">
+                <span class="row-start" style="gap:5px">
+                  <span style="width:14px;height:2.5px;background:var(--primary);display:inline-block;border-radius:2px"></span>
+                  <span>当天评分</span>
+                </span>
+                <span class="row-start" style="gap:5px">
+                  <span style="width:14px;height:0;border-top:2px dashed var(--success);display:inline-block"></span>
+                  <span>总体均分</span>
+                </span>
+              </div>
+            </div>
+            <div class="chart-container" id="trend-chart-wrap">
+              <div id="trend-chart-svg"></div>
+              <div id="trend-tooltip" class="chart-tooltip hidden"></div>
             </div>
           </div>
         </div>

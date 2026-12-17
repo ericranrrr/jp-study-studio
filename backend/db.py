@@ -56,6 +56,7 @@ def init_db() -> None:
                 examples_json TEXT NOT NULL DEFAULT '[]',
                 notes TEXT NOT NULL DEFAULT '',
                 tags_json TEXT NOT NULL DEFAULT '[]',
+                score INTEGER,
                 is_favorite INTEGER NOT NULL DEFAULT 0,
                 anki_note_id INTEGER,
                 anki_synced_at TEXT
@@ -76,6 +77,11 @@ def init_db() -> None:
             );
             """
         )
+        # Safe migration for existing databases without score column
+        cols = {row["name"] for row in conn.execute("PRAGMA table_info(exercises)").fetchall()}
+        if "score" not in cols:
+            conn.execute("ALTER TABLE exercises ADD COLUMN score INTEGER")
+
         for key, value in DEFAULT_SETTINGS.items():
             conn.execute(
                 "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
@@ -125,10 +131,21 @@ def _row_to_exercise(row: sqlite3.Row) -> Dict[str, Any]:
         "examples": json.loads(row["examples_json"] or "[]"),
         "notes": row["notes"],
         "tags": json.loads(row["tags_json"] or "[]"),
+        "score": row["score"],
         "is_favorite": bool(row["is_favorite"]),
         "anki_note_id": row["anki_note_id"],
         "anki_synced_at": row["anki_synced_at"],
     }
+
+
+def _parse_score(val: Any) -> Optional[int]:
+    if val is None or val == "":
+        return None
+    try:
+        n = int(round(float(val)))
+        return max(0, min(100, n))
+    except (ValueError, TypeError):
+        return None
 
 
 def create_exercise(data: Dict[str, Any]) -> Dict[str, Any]:
@@ -139,8 +156,8 @@ def create_exercise(data: Dict[str, Any]) -> Dict[str, Any]:
             INSERT INTO exercises (
                 created_at, mode, card_type, stem, original_translation,
                 options_json, answer, casual_jp, explanation, corrections_json,
-                grammar_points_json, examples_json, notes, tags_json, is_favorite
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                grammar_points_json, examples_json, notes, tags_json, score, is_favorite
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 created_at,
@@ -157,6 +174,7 @@ def create_exercise(data: Dict[str, Any]) -> Dict[str, Any]:
                 json.dumps(data.get("examples") or [], ensure_ascii=False),
                 str(data.get("notes", "")).strip(),
                 json.dumps(data.get("tags") or [], ensure_ascii=False),
+                _parse_score(data.get("score")),
                 1 if data.get("is_favorite") else 0,
             ),
         )
@@ -206,6 +224,7 @@ def update_exercise(ex_id: int, updates: Dict[str, Any]) -> Optional[Dict[str, A
         "examples": ("examples_json", lambda v: json.dumps(v or [], ensure_ascii=False)),
         "notes": ("notes", lambda v: str(v).strip()),
         "tags": ("tags_json", lambda v: json.dumps(v or [], ensure_ascii=False)),
+        "score": ("score", _parse_score),
         "is_favorite": ("is_favorite", lambda v: 1 if v else 0),
         "anki_note_id": ("anki_note_id", lambda v: v),
         "anki_synced_at": ("anki_synced_at", lambda v: v),
@@ -313,3 +332,63 @@ def delete_vocab(vocab_id: int) -> bool:
     with get_conn() as conn:
         cur = conn.execute("DELETE FROM vocab WHERE id = ?", (vocab_id,))
     return cur.rowcount > 0
+
+
+def get_score_stats(days: Optional[int] = None) -> Dict[str, Any]:
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT created_at, card_type, score FROM exercises ORDER BY created_at ASC, id ASC"
+        ).fetchall()
+
+    all_days = set()
+    by_day: Dict[str, List[int]] = {}
+    all_scores: List[int] = []
+    for row in rows:
+        day = str(row["created_at"])[:10]
+        all_days.add(day)
+        # Only translation correction cards count toward score stats & trend chart
+        if row["card_type"] == "翻译纠错" and row["score"] is not None:
+            sc = int(row["score"])
+            all_scores.append(sc)
+            by_day.setdefault(day, []).append(sc)
+
+    series: List[Dict[str, Any]] = []
+    running_sum = 0
+    running_cnt = 0
+    for day in sorted(by_day.keys()):
+        day_scores = by_day[day]
+        daily_avg = round(sum(day_scores) / len(day_scores), 1)
+        running_sum += sum(day_scores)
+        running_cnt += len(day_scores)
+        cum_avg = round(running_sum / running_cnt, 1)
+        series.append(
+            {
+                "date": day,
+                "daily_avg": daily_avg,
+                "cumulative_avg": cum_avg,
+                "count": len(day_scores),
+            }
+        )
+
+    if days and days > 0 and len(series) > days:
+        filtered_series = series[-days:]
+    else:
+        filtered_series = series
+
+    today_scores = by_day.get(today_str) or []
+    today_score = round(sum(today_scores) / len(today_scores), 1) if today_scores else None
+    overall_avg = round(sum(all_scores) / len(all_scores), 1) if all_scores else None
+    latest_score = all_scores[-1] if all_scores else None
+    best_score = max(all_scores) if all_scores else None
+
+    return {
+        "today": today_str,
+        "today_score": today_score,
+        "latest_score": latest_score,
+        "overall_avg": overall_avg,
+        "best_score": best_score,
+        "total_scored": len(all_scores),
+        "practice_days": len(all_days),
+        "series": filtered_series,
+    }

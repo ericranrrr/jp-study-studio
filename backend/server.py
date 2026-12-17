@@ -111,6 +111,9 @@ class AppHandler(BaseHTTPRequestHandler):
             elif path == "/api/vocab":
                 items = db.list_vocab(query=qs.get("q", ""))
                 self._send_json({"items": items})
+            elif path == "/api/stats":
+                days = int(qs["days"]) if qs.get("days", "").isdigit() else None
+                self._send_json(db.get_score_stats(days=days))
             elif not path.startswith("/api/"):
                 self._serve_static(path)
             else:

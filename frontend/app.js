@@ -14,6 +14,9 @@ const state = {
   savedDailyExerciseId: null,
   dictEntry: null,
   dictSentence: '',
+  statsDays: 7,
+  statsData: null,
+  ankiConnected: null,
 };
 
 const jaSegmenter =
@@ -66,7 +69,7 @@ function tokenizeJapanese(text) {
 }
 
 function showCanvas(name) {
-  ['composer', 'detail', 'vocab', 'daily', 'settings', 'empty'].forEach((k) => {
+  ['composer', 'detail', 'vocab', 'daily', 'stats', 'settings', 'empty'].forEach((k) => {
     document.getElementById(`canvas-${k}`).classList.toggle('hidden', k !== name);
   });
 }
@@ -92,16 +95,19 @@ async function switchView(view) {
   document.querySelectorAll('.pane-nav .nav-item').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.view === view);
   });
+  const widget = document.getElementById('sidebar-score-widget');
+  if (widget) widget.classList.toggle('active', view === 'stats');
 
   const paneList = document.getElementById('pane-list');
   const btnNew = document.getElementById('btn-new-primary');
   const btnBatch = document.getElementById('btn-batch-vocab');
   const search = document.getElementById('list-search');
 
-  if (view === 'daily' || view === 'settings') {
+  if (view === 'daily' || view === 'settings' || view === 'stats') {
     paneList.classList.add('hidden');
     showCanvas(view);
     if (view === 'settings') loadSettings();
+    if (view === 'stats') loadStats();
     return;
   }
 
@@ -164,11 +170,15 @@ function renderExerciseList() {
   el.innerHTML = state.exercises
     .map((ex) => {
       const active = ex.id === state.selectedExerciseId ? 'active' : '';
+      const scoreBadge =
+        ex.score !== null && ex.score !== undefined
+          ? `<span class="score-pill ${ex.score >= 85 ? 'high' : ex.score < 70 ? 'low' : ''}" style="padding:0 6px;font-size:10.5px">${ex.score}分</span> `
+          : '';
       return `
       <div class="list-item ${active}" onclick="selectExercise(${ex.id})">
         <div class="list-item-meta">
           <span>${escapeHtml(ex.created_at.slice(5, 16))} · ${escapeHtml(ex.card_type)}</span>
-          <span>${ex.is_favorite ? '⭐' : ''}${ex.anki_note_id ? ' <span class="text-ok">✓</span>' : ''}</span>
+          <span>${scoreBadge}${ex.is_favorite ? '⭐' : ''}${ex.anki_note_id ? ' <span class="text-ok">✓</span>' : ''}</span>
         </div>
         <div class="list-item-title">${escapeHtml(ex.stem)}</div>
         <div class="list-item-sub jp-serif">${escapeHtml(ex.answer)}</div>
@@ -270,8 +280,9 @@ async function submitManual() {
     clearManual();
     await loadExerciseList();
     await refreshCounts();
+    loadStats();
     selectExercise(data.exercise.id);
-    toast('批改完成，已自动留档');
+    toast(data.exercise.score != null ? `批改完成（${data.exercise.score} 分），已自动留档` : '批改完成，已自动留档');
   } catch (err) {
     toast(err.message, true);
   } finally {
@@ -326,8 +337,9 @@ async function submitScreenshot() {
     clearScreenshot();
     await loadExerciseList();
     await refreshCounts();
+    loadStats();
     selectExercise(data.exercise.id);
-    toast('截图解析完成，已自动留档');
+    toast(data.exercise.score != null ? `截图解析完成（${data.exercise.score} 分），已自动留档` : '截图解析完成，已自动留档');
   } catch (err) {
     toast(err.message, true);
   } finally {
@@ -354,6 +366,18 @@ function selectExercise(id) {
   showCanvas('detail');
 
   document.getElementById('det-type').textContent = ex.card_type || '翻译纠错';
+  const isTranslation = ex.card_type === '翻译纠错';
+  const scoreEl = document.getElementById('det-score');
+  if (isTranslation && ex.score !== null && ex.score !== undefined) {
+    scoreEl.classList.remove('hidden', 'high', 'low');
+    if (ex.score >= 85) scoreEl.classList.add('high');
+    else if (ex.score < 70) scoreEl.classList.add('low');
+    scoreEl.textContent = `${ex.score} 分`;
+  } else {
+    scoreEl.classList.add('hidden');
+  }
+  const editScoreWrap = document.getElementById('edit-score')?.parentElement;
+  if (editScoreWrap) editScoreWrap.classList.toggle('hidden', !isTranslation);
   document.getElementById('det-date').textContent = ex.created_at.slice(0, 16);
   document.getElementById('det-stem').textContent = ex.stem || '';
 
@@ -436,6 +460,7 @@ function selectExercise(id) {
   document.getElementById('edit-casual').value = ex.casual_jp || '';
   document.getElementById('edit-explanation').value = ex.explanation || '';
   document.getElementById('edit-tags').value = (ex.tags || []).join(', ');
+  document.getElementById('edit-score').value = ex.score !== null && ex.score !== undefined ? ex.score : '';
 
   document.getElementById('btn-det-fav').textContent = ex.is_favorite ? '⭐ 已收藏' : '☆ 收藏';
   const ankiBtn = document.getElementById('btn-det-anki');
@@ -481,6 +506,7 @@ async function saveDetailEdits() {
     .value.split(/[,，]/)
     .map((s) => s.trim())
     .filter(Boolean);
+  const rawScore = document.getElementById('edit-score').value.trim();
   try {
     await api(`/api/exercises/${ex.id}`, {
       method: 'PATCH',
@@ -489,9 +515,11 @@ async function saveDetailEdits() {
         casual_jp: document.getElementById('edit-casual').value.trim(),
         explanation: document.getElementById('edit-explanation').value.trim(),
         tags,
+        score: rawScore === '' ? null : Number(rawScore),
       }),
     });
     await loadExerciseList();
+    loadStats();
     selectExercise(ex.id);
     toast('修改已保存');
   } catch (err) {
@@ -547,6 +575,7 @@ async function deleteDetail() {
     await api(`/api/exercises/${ex.id}`, { method: 'DELETE' });
     await loadExerciseList();
     await refreshCounts();
+    loadStats();
     if (state.exercises.length) selectExercise(state.exercises[0].id);
     else showCanvas('empty');
     toast('已删除');
@@ -918,8 +947,15 @@ async function testAI() {
 }
 
 async function refreshAnkiStatus(notify = false) {
+  const btn = document.getElementById('btn-anki-reconnect');
+  if (btn && notify) {
+    btn.disabled = true;
+    btn.textContent = '连接中…';
+  }
   try {
     const st = await api('/api/anki/status');
+    const prev = state.ankiConnected;
+    state.ankiConnected = !!st.connected;
     const dot = document.getElementById('anki-dot');
     const txt = document.getElementById('anki-text');
     const setSt = document.getElementById('settings-anki-status');
@@ -927,21 +963,42 @@ async function refreshAnkiStatus(notify = false) {
     if (st.connected) {
       dot.className = 'dot ok';
       txt.textContent = 'Anki 已连接';
+      if (btn) {
+        btn.textContent = '↻';
+        btn.title = '重新检测 Anki 状态';
+      }
       setSt.className = 'text-ok';
       setSt.textContent = `● 已连接 (v${st.version})`;
       detail.textContent = `语法牌组「${st.grammar_deck}」${st.grammar_deck_exists ? '✓' : '未建'} · 生词牌组「${st.vocab_deck}」${st.vocab_deck_exists ? '✓' : '未建'}`;
       if (notify) toast('AnkiConnect 已连接');
+      else if (prev === false) toast('已自动连接到 Anki');
     } else {
       dot.className = 'dot err';
       txt.textContent = 'Anki 未连接';
+      if (btn) {
+        btn.textContent = '重连';
+        btn.title = '点击重新连接 Anki';
+      }
       setSt.className = 'text-err';
       setSt.textContent = '● 未连接';
       detail.textContent = st.error || '请打开 Anki 并启用 AnkiConnect';
-      if (notify) toast(st.error || '无法连接 Anki', true);
+      if (notify) toast(st.error || '无法连接 Anki，请确认已打开 Anki', true);
     }
   } catch (err) {
     if (notify) toast(err.message, true);
+  } finally {
+    if (btn) btn.disabled = false;
   }
+}
+
+let ankiPollTimer = null;
+function scheduleAnkiPoll() {
+  clearTimeout(ankiPollTimer);
+  const interval = state.ankiConnected ? 30000 : 5000;
+  ankiPollTimer = setTimeout(async () => {
+    if (!document.hidden) await refreshAnkiStatus(false);
+    scheduleAnkiPoll();
+  }, interval);
 }
 
 async function setupAnkiDecks() {
@@ -955,12 +1012,197 @@ async function setupAnkiDecks() {
   }
 }
 
+// ---- Score Stats & SVG Trend Charts ----
+function setStatsRange(days) {
+  state.statsDays = days;
+  document.querySelectorAll('#stats-range-group .seg-btn').forEach((b) => {
+    b.classList.toggle('active', Number(b.dataset.days) === days);
+  });
+  loadStats();
+}
+
+async function loadStats() {
+  try {
+    const qs = state.statsDays > 0 ? `?days=${state.statsDays}` : '';
+    const data = await api(`/api/stats${qs}`);
+    state.statsData = data;
+    renderSidebarMiniStats(data);
+    renderFullStats(data);
+  } catch {
+    // ignore
+  }
+}
+
+function renderSidebarMiniStats(data) {
+  const todayEl = document.getElementById('mini-today-score');
+  const overallEl = document.getElementById('mini-overall-score');
+  const sparkEl = document.getElementById('mini-sparkline');
+  if (!todayEl) return;
+
+  todayEl.textContent = data.today_score !== null ? data.today_score : '--';
+  overallEl.textContent = data.overall_avg !== null ? data.overall_avg : '--';
+
+  const series = (data.series || []).slice(-14);
+  if (!series.length) {
+    sparkEl.innerHTML = `<span class="muted" style="font-size:11px">完成一次翻译后显示曲线</span>`;
+    return;
+  }
+
+  const w = 160;
+  const h = 34;
+  const pad = 4;
+  const vals = series.map((d) => d.daily_avg);
+  const minV = Math.max(0, Math.min(...vals) - 8);
+  const maxV = Math.min(100, Math.max(...vals) + 8);
+  const span = Math.max(10, maxV - minV);
+
+  const pts = series.map((d, i) => {
+    const x = series.length === 1 ? w / 2 : pad + (i / (series.length - 1)) * (w - pad * 2);
+    const y = h - pad - ((d.daily_avg - minV) / span) * (h - pad * 2);
+    return { x, y };
+  });
+
+  const linePath = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+  const areaPath =
+    pts.length > 1
+      ? `${linePath} L${pts[pts.length - 1].x.toFixed(1)},${h} L${pts[0].x.toFixed(1)},${h} Z`
+      : '';
+  const last = pts[pts.length - 1];
+
+  sparkEl.innerHTML = `
+    <svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}" style="overflow:visible">
+      <defs>
+        <linearGradient id="sparkFill" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="var(--primary)" stop-opacity="0.24"/>
+          <stop offset="100%" stop-color="var(--primary)" stop-opacity="0"/>
+        </linearGradient>
+      </defs>
+      ${areaPath ? `<path d="${areaPath}" fill="url(#sparkFill)"/>` : ''}
+      ${pts.length > 1 ? `<path d="${linePath}" fill="none" stroke="var(--primary)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>` : ''}
+      <circle cx="${last.x.toFixed(1)}" cy="${last.y.toFixed(1)}" r="3.2" fill="var(--primary)"/>
+    </svg>`;
+}
+
+function renderFullStats(data) {
+  document.getElementById('stat-today').textContent = data.today_score !== null ? data.today_score : '--';
+  document.getElementById('stat-today-sub').textContent =
+    data.today_score !== null
+      ? `今日即时评分`
+      : data.latest_score !== null
+      ? `最近一次：${data.latest_score} 分`
+      : '今日尚未评分';
+
+  document.getElementById('stat-overall').textContent = data.overall_avg !== null ? data.overall_avg : '--';
+  document.getElementById('stat-overall-sub').textContent = `累计已评 ${data.total_scored || 0} 题`;
+  document.getElementById('stat-best').textContent = data.best_score !== null ? data.best_score : '--';
+  document.getElementById('stat-days').textContent = data.practice_days || 0;
+
+  const container = document.getElementById('trend-chart-svg');
+  const series = data.series || [];
+  if (!series.length) {
+    container.innerHTML = `<div class="empty-state" style="padding:48px 16px">还没有评分记录。<br/>完成一次新的翻译练习（或在已有留档点「编辑」补填分数），这里就会生成你的每日成长折线图。</div>`;
+    return;
+  }
+
+  const W = 680;
+  const H = 260;
+  const padL = 38;
+  const padR = 20;
+  const padT = 18;
+  const padB = 34;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  const yTicks = [0, 25, 50, 75, 100];
+  const yOf = (v) => padT + ((100 - v) / 100) * plotH;
+  const xOf = (i) => (series.length === 1 ? padL + plotW / 2 : padL + (i / (series.length - 1)) * plotW);
+
+  const gridSvg = yTicks
+    .map((t) => {
+      const y = yOf(t).toFixed(1);
+      return `
+        <line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--border)" stroke-width="1" stroke-dasharray="${t === 0 ? '' : '3,3'}"/>
+        <text x="${padL - 8}" y="${(Number(y) + 4).toFixed(1)}" text-anchor="end" fill="var(--muted)" font-size="11">${t}</text>`;
+    })
+    .join('');
+
+  const dailyPts = series.map((d, i) => ({ x: xOf(i), y: yOf(d.daily_avg), d }));
+  const cumPts = series.map((d, i) => ({ x: xOf(i), y: yOf(d.cumulative_avg), d }));
+
+  const dailyPath = dailyPts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+  const cumPath = cumPts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+  const areaPath =
+    dailyPts.length > 1
+      ? `${dailyPath} L${dailyPts[dailyPts.length - 1].x.toFixed(1)},${yOf(0).toFixed(1)} L${dailyPts[0].x.toFixed(1)},${yOf(0).toFixed(1)} Z`
+      : '';
+
+  const step = Math.max(1, Math.ceil(series.length / 7));
+  const xLabels = series
+    .map((d, i) => {
+      if (i % step !== 0 && i !== series.length - 1) return '';
+      return `<text x="${xOf(i).toFixed(1)}" y="${H - 10}" text-anchor="middle" fill="var(--muted)" font-size="11">${d.date.slice(5)}</text>`;
+    })
+    .join('');
+
+  const pointsSvg = dailyPts
+    .map(
+      (p, i) => `
+      <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4.5" fill="var(--bg-pane-3)" stroke="var(--primary)" stroke-width="2.2"/>
+      <circle cx="${cumPts[i].x.toFixed(1)}" cy="${cumPts[i].y.toFixed(1)}" r="3" fill="var(--success)"/>
+      <rect x="${(p.x - 16).toFixed(1)}" y="${padT}" width="32" height="${plotH}" fill="transparent" style="cursor:pointer"
+        onmouseenter="showChartTip(event, ${i})" onmouseleave="hideChartTip()"/>`
+    )
+    .join('');
+
+  container.innerHTML = `
+    <svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block">
+      <defs>
+        <linearGradient id="mainAreaGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="var(--primary)" stop-opacity="0.18"/>
+          <stop offset="100%" stop-color="var(--primary)" stop-opacity="0"/>
+        </linearGradient>
+      </defs>
+      ${gridSvg}
+      ${areaPath ? `<path d="${areaPath}" fill="url(#mainAreaGrad)"/>` : ''}
+      ${cumPts.length > 1 ? `<path d="${cumPath}" fill="none" stroke="var(--success)" stroke-width="2" stroke-dasharray="5,4"/>` : ''}
+      ${dailyPts.length > 1 ? `<path d="${dailyPath}" fill="none" stroke="var(--primary)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>` : ''}
+      ${xLabels}
+      ${pointsSvg}
+    </svg>`;
+}
+
+function showChartTip(evt, idx) {
+  const series = state.statsData?.series || [];
+  const item = series[idx];
+  if (!item) return;
+  const wrap = document.getElementById('trend-chart-wrap');
+  const tip = document.getElementById('trend-tooltip');
+  const rect = wrap.getBoundingClientRect();
+  tip.innerHTML = `
+    <div style="font-weight:700">${item.date}（${item.count} 题）</div>
+    <div>当天评分：<strong>${item.daily_avg}</strong></div>
+    <div>总体均分：<strong>${item.cumulative_avg}</strong></div>`;
+  tip.style.left = `${evt.clientX - rect.left}px`;
+  tip.style.top = `${evt.clientY - rect.top}px`;
+  tip.classList.remove('hidden');
+}
+
+function hideChartTip() {
+  document.getElementById('trend-tooltip').classList.add('hidden');
+}
+
 // ---- Events & Init ----
 document.addEventListener('DOMContentLoaded', async () => {
   initTheme();
   await loadSettings();
-  refreshAnkiStatus(false);
+  await refreshAnkiStatus(false);
+  scheduleAnkiPoll();
+  window.addEventListener('focus', () => refreshAnkiStatus(false));
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) refreshAnkiStatus(false);
+  });
   await refreshCounts();
+  loadStats();
   await switchView('all');
 
   // Daily level & type switchers
